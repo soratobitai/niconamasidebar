@@ -52,7 +52,7 @@ export function setupOptionsHandler(options, sortPrograms, onKickGranted) {
             options.updateProgramsInterval = updateProgramsIntervalElement.value;
             options.programsSort = programsSortElement.value;
             options.autoNextProgram = autoNextProgramElement.value;
-            // 動くサムネ（β版・後方互換のためガード対象外・存在すれば反映）
+            // 動くサムネ（後方互換のためガード対象外・存在すれば反映）
             if (animatedThumbnailElement) options.animatedThumbnail = animatedThumbnailElement.value;
             // テーマ（存在すれば反映。body への適用は main.js の storage.onChanged が担う）
             if (sidebarThemeElement) options.sidebarTheme = sidebarThemeElement.value;

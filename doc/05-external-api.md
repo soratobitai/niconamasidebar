@@ -228,8 +228,19 @@ div.program_container[id=<数値ID>, active-point=<推定同接>, data-begin-at=
   `Date.parse(raw.replace(' ','T') + 'Z')` でパースする。**そのまま渡すと9時間ずれて新着順が壊れる**
 - 🔴 **`viewer_count` は同時視聴者数**（ニコ生の `viewers` ＝累計来場者とは意味が違う）。
   `programInfo.viewers` に入れないこと。`concurrentViewers` に入れる
-- サムネURLは **`?versionId=` 付きで、画像が更新されるたびに変わる**。
-  キャッシュバスターは不要。versionId を比べれば「本当に更新されたか」が判定できる
+- 🔴 **2026-11 頃にサムネURLの形が変わった**（doc/09 項目DG・2026-11-30 実測）。
+  旧: `https://images.kick.com/video_thumbnails/…/720.webp?versionId=…`（更新のたびに versionId が変わる）
+  新: `https://web.kick.com/api/v1/channels/<番号>/thumbnail.jpeg?height=720`（**同じURLで中身が変わる**）
+  - 新しいホストは**知らないクエリが付くと HTTP 400**（`{"details":"Invalid request parameters"}`）。
+    `height` も決まった値（160/360/480/720/1080）だけ。**キャッシュバスターは付けられない**
+  - `Cache-Control: public, max-age=10, stale-while-revalidate=60`・ETag あり。実機の Chrome は
+    同じURLを60秒ごとに読み直すと毎回ネットワークから新しい絵を取る
+  - 🔴 ただし**画面の `<img>` は URL が変わらないと差し替わらない**（showThumbnail の判定）。
+    こちらは **`#cache=時刻`（フラグメント）**で付ける。サーバーには届かないので 400 にならない（doc/09 項目DG）
+  - `height` を外すと小さい既定の絵（約17KB。720 は約49KB）になる。`versionId` だけ外し、他は残す
+  - ACAO は **`https://kick.com` にだけ**返す（credentials 可）。ニコ生ページからは CORS で読めない
+- （旧い形の時の記録）サムネURLは **`?versionId=` 付きで、画像が更新されるたびに変わる**。
+  versionId を比べれば「本当に更新されたか」が判定できる
 - サムネの更新間隔は**平均約60秒**（実測 16〜96秒のばらつき）。
   **チャンネルごとにタイミングが分散している**ので、ニコ生で必要だったドリフト設計は不要
 - 🔴 **`images.kick.com` は `Access-Control-Allow-Origin` を返さない**（2026-08-04 実測で確定）。
@@ -321,6 +332,7 @@ Rollup が分岐ごと畳んで `main.js` からは消える（＝従来の経�
 - `*.dlive.nicovideo.jp/*` / `images.kick.com/*` … kick.com 上の動くサムネ用の画像中継
 - `live2.nicovideo.jp/*` … kick.com 上の来場者数（doc/09 項目CT）
 - `papi.live.nicovideo.jp/*` / `api.cas.nicovideo.jp/*` … kick.com 上の終了確認（doc/09 項目DE）
+- `web.kick.com/*` … ニコ生ページで Kick のカードの動くサムネを作る画像中継（doc/09 項目DG・2026-11-30）
 
 **集合は2つに分けてある。**
 

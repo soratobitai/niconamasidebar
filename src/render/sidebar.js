@@ -8,14 +8,34 @@ import { estimateConcurrentViewers } from '../utils/momentum.js'
  * URL に cache バスターを安全に付与する（既に '?' を含む URL は '&' で繋ぐ）。
  * ライブサムネのプロキシURL（listing-thumbnail.live.nicovideo.jp?image=...&v=...）は既にクエリを持つため、
  * 素朴に `?cache=` を付けると '?' が二重になって壊れる。フォロー中ページ・スクレイプ方式で顕在化する。
+ *
+ * 🔴 **クエリに付けてはいけないホストがある**（doc/09 項目DG・2026-11-30）。Kick の新しいサムネ
+ *    （`web.kick.com/api/v1/channels/<番号>/thumbnail.jpeg?height=720`）は、知らないクエリが1つでも
+ *    付くと **HTTP 400** を返す（`height` も決まった値だけ）。付けると読み直しが毎回失敗し、
+ *    **ページを読み込み直すまで絵が止まる。**
+ * 🔴 **このホストには `#cache=…`（フラグメント）として付ける。何も付けないのも誤り。**
+ *    - フラグメントはサーバーへ送られないので 400 にならない
+ *    - 表示の `<img>` は「URL が今と違う時だけ」差し替える（showThumbnail）。同じURLのままだと
+ *      **新しい絵を読めても画面が替わらない**（2026-11-30 のレビューで発覚。最初は何も付けない形にしていた）
+ *    - 中身はキャッシュから新しい絵が出る（このホストは `max-age=10`。先読みが直前に取り直している）
+ *    実機の Chrome で、画面に出た絵を1分ごとに撮影して確かめた: 何も付けない形は5分間一度も替わらず、
+ *    フラグメントを付けた形は Kick が絵を更新するたびに替わった。
+ * ⚠️ 判定は**ここ1箇所**。呼ぶ場所（定期更新・カードの生成）ごとに書かないこと。
+ * ⚠️ SW の画像中継へ渡る時はフラグメントを外す（sw.js の fetchImageAsDataUrl）。
  * @param {string} url
  * @param {number|string} ts
  * @returns {string}
  */
-function appendCacheParam(url, ts) {
+export function appendCacheParam(url, ts) {
     if (!url) return url
-    return url + (url.includes('?') ? '&' : '?') + 'cache=' + ts
+    const inFragment = NO_CACHE_PARAM_HOSTS.some((re) => re.test(url))
+    const base = inFragment ? url.split('#')[0] : url
+    const sep = inFragment ? '#' : (base.includes('?') ? '&' : '?')
+    return base + sep + 'cache=' + ts
 }
+
+/** クエリにキャッシュよけを付けると 400 になるホスト（上の 🔴 を参照）。フラグメントに付ける。 */
+const NO_CACHE_PARAM_HOSTS = [/^https:\/\/web\.kick\.com\//i]
 
 /**
  * 番組詳細から「ライブサムネのベースURL」を providerType 別に選ぶ（共通ロジック）。
@@ -1258,8 +1278,9 @@ export function updateThumbnailsFromStorage(programInfos, options = {}) {
 
             // 事前プリロードして成功したときのみ差し替え（失敗時はバックオフ）
             pendingImages++
-            // Kick も `?versionId=` を外した素のURL（＝常に最新版）を使うので、
-            // ニコ生と同じく「同じURLで中身が変わる」形になる。どちらもキャッシュバスターが要る。
+            // Kick も「同じURLで中身が変わる」形（旧: versionId を外した素のURL／新: web.kick.com）なので、
+            // ニコ生と同じくキャッシュバスターが要る。**付け方（クエリかフラグメントか）は appendCacheParam が決める。**
+            // ⚠️ ここで `?cache=` を直接付けないこと。web.kick.com は 400 を返す（doc/09 項目DG）。
             const urlForAttempt = key.startsWith('u|') ? appendCacheParam(nextUrl, now) : nextUrl
             // 成功時の共通処理（表示差替え＋成功記録）。
             // ローディング完了は処理の開始完了で判定し、画像読み込みはバックグラウンドで継続（checkComplete()は呼ばない）。
@@ -1636,7 +1657,7 @@ export function buildSidebarShell({ reloadImageURL, optionsImageURL }) {
                                 </div>
                                 <div class="opt-subsection">
                                     <div class="opt-sublabel opt-title-with-help">
-                                        動くサムネ<span class="opt-beta-badge">β版</span>
+                                        動くサムネ
                                         <span class="help-wrap"><span class="help-icon" aria-label="ヘルプ" tabindex="0">?</span><span class="help-tooltip" role="tooltip">サムネにマウスを乗せると直近数枚のライブサムネをアニメーション表示します。<br><br>コマが貯まるまで数分かかることがあります。</span></span>
                                     </div>
                                     <div class="opt-segment">

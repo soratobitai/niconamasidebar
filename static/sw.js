@@ -73,10 +73,16 @@ const NOTIFYBOX_API = 'https://papi.live.nicovideo.jp/api/relive/notifybox.conte
 const NOTIFYBOX_ROWS = 100
 const PROGRAM_INFO_API = 'https://api.cas.nicovideo.jp/v1/services/live/programs'
 
+// Kick の新しいサムネのホスト（2026-11 から・doc/09 項目DG）。**ニコ生ページで Kick のカードの動くサムネを作る**ために要る。
+// このホストは ACAO を https://kick.com にしか返さないので、ニコ生ページからは canvas に描けない。
+// SW が取って data URL にして渡す（images.kick.com と同じ中継）。ホスト権限が無いと SW も CORS で取れない。
+// ⚠️ 静止サムネの表示・更新には要らない（`<img>` に URL を入れるだけなら CORS は関係ない）。
+const WEB_KICK_ORIGIN = 'https://web.kick.com/*'
+
 // Kick 連携の後から足した origin（要求はするが、Kick 連携そのものの確認には混ぜないもの）。
 // 🔴 **足す時はここに足すこと。** 設定ページの「追加の許可」とサイドバーの案内がこの一覧を見る。
 //    ⚠️ static/options.js の EXTRA_ORIGINS と同じ中身にすること（検査 DE が突き合わせる）。
-const EXTRA_ORIGINS = [LIVE2_ORIGIN, NOTIFYBOX_ORIGIN, PROGRAM_INFO_ORIGIN]
+const EXTRA_ORIGINS = [LIVE2_ORIGIN, NOTIFYBOX_ORIGIN, PROGRAM_INFO_ORIGIN, WEB_KICK_ORIGIN]
 
 // 権限を**要求する**時の集合。⚠️ 確認（contains）には使わない。上の 🔴 を参照。
 const KICK_REQUEST_PERMISSIONS = {
@@ -89,7 +95,9 @@ const IMAGE_PROXY_MAX_BYTES = 2 * 1024 * 1024
 
 // 中継してよいホスト。**ここに無いURLは取りに行かない。**
 // 任意のURLを取れる中継を作ると、ページ側から拡張の権限を借りて何でも読めてしまう。
-const IMAGE_PROXY_ALLOWED = [/^https:\/\/[a-z0-9-]+\.dlive\.nicovideo\.jp\//i, /^https:\/\/images\.kick\.com\//i]
+// ⚠️ web.kick.com は API のホストでもあるので、**サムネの形だけ**に絞る（任意の API を読める中継にしない）。
+const WEB_KICK_THUMB = /^https:\/\/web\.kick\.com\/api\/v1\/channels\/\d+\/thumbnail\.jpeg(\?height=\d+)?$/i
+const IMAGE_PROXY_ALLOWED = [/^https:\/\/[a-z0-9-]+\.dlive\.nicovideo\.jp\//i, /^https:\/\/images\.kick\.com\//i, WEB_KICK_THUMB]
 
 // ニコ生のフォロー中番組API（放送中のみ）。src/services/followPageSource.js と同じURL。
 const NICO_FOLLOW_API = 'https://live.nicovideo.jp/front/api/pages/follow/v1/programs'
@@ -541,11 +549,20 @@ async function fetchNicoFollowed() {
  * ⚠️ **許可ホストを必ず確認すること。** 任意のURLを取れる中継にすると、
  *    ページ側から拡張のホスト権限を借りて何でも読めてしまう。
  */
-async function fetchImageAsDataUrl(url) {
+async function fetchImageAsDataUrl(rawUrl) {
+    // 🔴 **フラグメント（#以降）を外してから判定・取得する。** web.kick.com のサムネは表示を差し替えるための
+    //    印を `#cache=…` で持ってくる（sidebar.js の appendCacheParam・doc/09 項目DG）。サーバーには送らない部分なので
+    //    取得には要らず、付いたままだと末尾まで形を固定した許可リストに当たらない。
+    const url = typeof rawUrl === 'string' ? rawUrl.split('#')[0] : rawUrl
     if (typeof url !== 'string' || !IMAGE_PROXY_ALLOWED.some((re) => re.test(url))) {
         return { ok: false, reason: 'not-allowed' }
     }
     if (!(await hasKickPermission())) return { ok: false, reason: 'no-permission' }
+    // web.kick.com は後から足した許可（EXTRA_ORIGINS）。まだ無い人は取りに行かずに断る
+    // （取りに行っても CORS で必ず失敗する）。呼び出し側は素のURLで表示だけ確保する。
+    if (WEB_KICK_THUMB.test(url) && !(await hasOriginPermission(WEB_KICK_ORIGIN))) {
+        return { ok: false, reason: 'no-permission' }
+    }
 
     let res
     try {

@@ -34,7 +34,7 @@ let defaultOptions = {
     isOpenSidebar: false,
     sidebarTheme: 'light', // 'dark' | 'light'（既定ライト）
     autoNextProgram: 'off',
-    animatedThumbnail: 'off', // β版・既定OFF
+    animatedThumbnail: 'off', // 既定OFF（2026-11-30 に β を外した）
     // Kick 連携。**有効かどうかはここに持たない**（chrome.permissions が唯一の真実）。
     // 保存するのは表示方法と、推定同接の W だけ。どちらも拡張のオプションページで変更する。
     kickDisplayMode: 'mixed',  // 'mixed' | 'tabs'
@@ -355,7 +355,7 @@ const setup = async () => {
     // ⚠️ ニコ生自身の画像はこのページから直接読めるので中継に回さない（`shouldUse` が弾く）。
     setThumbnailImageProxy(nicoPageImageProxy);
 
-    // 動くサムネ（β版・設定でON/OFF、既定OFF。ホバー中のみ動作）
+    // 動くサムネ（設定でON/OFF、既定OFF。ホバー中のみ動作）
     setAnimatedThumbnailEnabled(options.animatedThumbnail === 'on');
 
     // レイアウト崩れ対策用
