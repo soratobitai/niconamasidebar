@@ -3883,6 +3883,119 @@ async function unwrapWrappedThumbnail() {
 }
 
 /**
+ * DG: Kick の新しいサムネ URL で、ニコ生ページ（と kick.com）の Kick のサムネが更新されなくなった（2026-11-30・利用者報告）。
+ *
+ * 【症状】ページを読み込み直すと絵が新しくなるが、そのまま見ていると Kick のサムネだけ止まる。
+ * 【原因】Kick のサムネ URL が `web.kick.com/api/v1/channels/<番号>/thumbnail.jpeg?height=720` に変わった。
+ *    このホストは知らないクエリが付くと **HTTP 400** を返す。こちらは定期更新で `?cache=` を付けるので
+ *    毎回失敗し、待ち時間を延ばしながら止まっていた。読み込み直すと付けずに読むので直る。
+ *
+ * 🔴 **最初の直し（何も付けない）は効いていなかった**（2026-11-30 のレビューで発覚）。表示の差し替えは
+ *    「URL が今と違う時だけ」なので、同じURLのままだと**読み直せても画面が替わらない。**
+ *    この検査も「失敗が記録されない」しか見ておらず素通りした。**画面の差し替えまで見ること。**
+ * 🔴 偽の画像に**本物のサーバーと同じ振る舞い（クエリに cache= が付いたら失敗）**をさせて、
+ *    定期更新の経路を実際に通す。URL の文字列だけを見ても、経路のどこかで付けば素通りする。
+ */
+async function kickThumbNewHostGroup() {
+    console.log('=== DG Kick の新しいサムネ URL（クエリのキャッシュよけで 400） ===')
+    const { readFileSync } = await import('fs')
+    const { dropVersionId, mapKickLivestreamToInfo, nicoPageImageProxy, kickPageImageProxy, WEB_KICK_THUMB } =
+        await import('../src/services/kickSource.js')
+    const sb = await import('../src/render/sidebar.js')
+    const NEW = 'https://web.kick.com/api/v1/channels/1356658/thumbnail.jpeg?height=720'
+    const OLD = 'https://images.kick.com/video_thumbnails/abc/def/720.webp?versionId=xyz'
+    const queryOf = (u) => { try { return new URL(u).search } catch (e) { return '' } } // # 以降は含まない＝サーバーに届く部分
+
+    // --- ① URL の正規化 ---
+    check('DG 🔴 新しい形は height を残す（外すと小さい既定の絵になる）', dropVersionId(NEW) === NEW, dropVersionId(NEW))
+    check('DG 旧い形は versionId を外す（最新版を指す・従来どおり）',
+        dropVersionId(OLD) === 'https://images.kick.com/video_thumbnails/abc/def/720.webp', dropVersionId(OLD))
+    check('DG versionId 以外のクエリは残す',
+        dropVersionId('https://example.test/y.jpg?versionId=1&height=480') === 'https://example.test/y.jpg?height=480')
+    const odd = ['https://web.kick.com/api/v1/channels/1/thumbnail.jpeg?height', 'https://example.test/a%20b.jpg?h=1', 'not a url']
+    check('DG 🔴 versionId が無ければ文字列に触らない（組み直すと ?height が ?height= に化けて 400 になりうる）',
+        odd.every((u) => dropVersionId(u) === u), odd.map((u) => dropVersionId(u)).join(' | '))
+    check('DG 空や文字列でない値は空にする', dropVersionId(null) === '' && dropVersionId('') === '')
+    const mapped = mapKickLivestreamToInfo({ id: 1, channel: { slug: 'someone', user: {} },
+        thumbnail: { src: NEW, srcset: '' }, start_time: '2026-11-30 00:00:00' })
+    check('DG 🔴 写像も height を残す', !!mapped && mapped.thumbnailUrl === NEW, mapped && mapped.thumbnailUrl)
+
+    // --- ② キャッシュよけ ---
+    check('DG 🔴 新しいホストにはクエリではなくフラグメントに付ける（クエリだと 400・何も付けないと画面が替わらない）',
+        sb.appendCacheParam(NEW, 123) === NEW + '#cache=123', sb.appendCacheParam(NEW, 123))
+    check('DG 前のフラグメントは付け替える（積み上げない）',
+        sb.appendCacheParam(NEW + '#cache=1', 2) === NEW + '#cache=2', sb.appendCacheParam(NEW + '#cache=1', 2))
+    check('DG ニコ生のライブサムネにはクエリで付ける（従来どおり）',
+        sb.appendCacheParam('https://dlive.nicovideo.jp/x.jpg', 123) === 'https://dlive.nicovideo.jp/x.jpg?cache=123')
+    check('DG 旧い Kick のホストにもクエリで付ける（従来どおり）',
+        sb.appendCacheParam('https://images.kick.com/video_thumbnails/a/b/720.webp', 5).endsWith('?cache=5'))
+    const sbSrc = stripComments(readFileSync(new URL('../src/render/sidebar.js', import.meta.url), 'utf8'))
+    check('DG 🔴 キャッシュよけを付ける場所は appendCacheParam の1箇所だけ（判定を経路ごとに書かない）',
+        (sbSrc.match(/'cache='/g) || []).length === 1 && (sbSrc.match(/function appendCacheParam\(/g) || []).length === 1)
+
+    // --- ②-2 動くサムネの中継（ニコ生ページは SW 経由・kick.com は直接） ---
+    check('DG 🔴 ニコ生ページは web.kick.com のサムネを中継に回す（ACAO が kick.com にしか無い）',
+        nicoPageImageProxy.shouldUse(NEW) === true && nicoPageImageProxy.shouldUse(NEW + '#cache=9') === true)
+    check('DG 🔴 ニコ生ページは SW が断る形を中継に回さない（回すと毎周期 not-allowed で黙ってコマが作れない）',
+        nicoPageImageProxy.shouldUse('https://web.kick.com/api/v1/user') === false
+        && nicoPageImageProxy.shouldUse(NEW + '&format=webp') === false)
+    check('DG kick.com は web.kick.com を直接読む（ACAO が kick.com に返る＝中継は要らない）',
+        kickPageImageProxy.shouldUse(NEW) === false)
+    const swSrc = readFileSync(new URL('../static/sw.js', import.meta.url), 'utf8')
+    const swThumb = (swSrc.match(/const WEB_KICK_THUMB = (\/.*\/i)\s*$/m) || [])[1] || ''
+    check('DG 🔴 ページと SW で「中継してよいサムネの形」の正規表現が同じ',
+        !!swThumb && swThumb === WEB_KICK_THUMB.toString(), `sw=${swThumb} / page=${WEB_KICK_THUMB}`)
+    // 2026-11-30 に β を外した（利用者の判断）。既定は OFF のまま。
+    check('DG 動くサムネに「β版」の印が付いていない',
+        !/動くサムネ<span class="opt-beta-badge">/.test(readFileSync(new URL('../src/render/sidebar.js', import.meta.url), 'utf8')))
+
+    // --- ③ 定期更新の経路を実際に通す（モックDOM）。**画面の差し替えまで見る。** ---
+    const { installMockDom } = await import('./mock-dom.mjs')
+    const savedChrome = globalThis.chrome
+    const savedFail = globalThis.__mockImageFail
+    const dom = installMockDom()
+    globalThis.chrome = { runtime: { id: 'test', getURL: (p) => 'chrome-extension://test/' + p } }
+    const tried = []
+    // 本物のサーバーと同じ: web.kick.com のクエリ（＝サーバーに届く部分）に cache= が付いたら失敗する
+    globalThis.__mockImageFail = (url) => { tried.push(url); return url.startsWith('https://web.kick.com/') && /[?&]cache=/.test(queryOf(url)) }
+    try {
+        // ⚠️ 動くサムネの給餌と中継は外して、既定（OFF）の経路を通す。どちらもモジュールの初期値は null。
+        sb.setAnimThumbnailFeed(null)
+        sb.setThumbnailImageProxy(null)
+        const info = {
+            id: 'k777', service: 'kick', title: 'テスト配信', watchUrl: 'https://kick.com/someone', providerType: 'user',
+            contentOwner: { id: 'someone', name: 'someone', icon: 'https://files.kick.com/icon.webp' },
+            thumbnailUrl: NEW, isMemberOnly: false, viewers: 0, comments: 0, concurrentViewers: 3,
+            onAirTime: { beginAt: '2026-11-30T00:00:00.000Z' },
+        }
+        const card = sb.makeProgramElement(info, 'chrome-extension://test/images/loading.gif')
+        dom.container.appendChild(card)
+        const img = card.querySelector('.program_thumbnail_img')
+        const cycle = () => new Promise((resolve) => sb.updateThumbnailsFromStorage([info], { force: true, onSettled: resolve }))
+        const src0 = img.src
+        await cycle()
+        const src1 = img.src
+        await new Promise((r) => setTimeout(r, 5)) // 時刻を進める（印が変わることを見る）
+        await cycle()
+        const src2 = img.src
+        const kickTries = tried.filter((u) => u.startsWith('https://web.kick.com/'))
+        check('DG （空振り防止）定期更新が Kick のカードを2回読み直した', kickTries.length >= 2, tried.join(' | ') || '0件')
+        check('DG 🔴 定期更新で Kick の絵を読み直せる（失敗の記録が付かない）',
+            !!img.dataset.lastSuccessAt && (img.dataset.errors || '0') === '0',
+            `errors=${img.dataset.errors} lastSuccessAt=${img.dataset.lastSuccessAt} 試したURL=${kickTries.join(' | ')}`)
+        check('DG 🔴 サーバーに届く部分（クエリ）に cache= が付いていない', kickTries.every((u) => !/[?&]cache=/.test(queryOf(u))), kickTries.join(' | '))
+        check('DG 🔴 画面の画像が1回目の更新で差し替わる（同じURLのままだと絵が替わらない）', src1 !== src0, `${src0} → ${src1}`)
+        check('DG 🔴 画面の画像が2回目の更新でも差し替わる（印が毎回変わる）', src2 !== src1, `${src1} → ${src2}`)
+        check('DG 🔴 差し替えた画像もサーバーに届く部分は素のURL（height を保つ）',
+            src2.split('#')[0] === NEW && src1.split('#')[0] === NEW, `${src1} / ${src2}`)
+    } finally {
+        dom.restore()
+        globalThis.chrome = savedChrome
+        globalThis.__mockImageFail = savedFail
+    }
+}
+
+/**
  * DF: kick.com でも、新しく始まったニコ生の番組を早く出す（2026-09-23・利用者要望）。
  *
  * ニコ生ページは notifybox とフォローAPIの和集合で、新着を 20〜101秒 早く出している（項目AD）。
@@ -4157,6 +4270,8 @@ async function kickEndedProgramsGroup() {
     const PAPI = 'https://papi.live.nicovideo.jp/*'
     const CAS = 'https://api.cas.nicovideo.jp/*'
     const LIVE2 = 'https://live2.nicovideo.jp/*'
+    // Kick の新しいサムネのホスト（doc/09 項目DG）。ニコ生ページで Kick の動くサムネを作るための中継に要る。
+    const WEBKICK = 'https://web.kick.com/*'
     const loadSw = (granted, fetchImpl) => {
         const g = new Set(granted)
         let onMessage = null
@@ -4184,7 +4299,7 @@ async function kickEndedProgramsGroup() {
             },
         }
         const ctx = vm.createContext({
-            chrome, console, setTimeout, clearTimeout, URL, queueMicrotask,
+            chrome, console, setTimeout, clearTimeout, URL, queueMicrotask, btoa, // btoa は本物の SW にある（画像中継が使う）
             fetch: async (url, init) => { fetchCalls.push({ url, init }); return fetchImpl(url, init) },
         })
         vm.runInContext(swSrc, ctx)
@@ -4259,14 +4374,44 @@ async function kickEndedProgramsGroup() {
     sw = loadSw([...KICK_ALL, LIVE2], () => jsonRes(200, {}))
     res = await sw.send({ type: 'kick:extraPermissions' })
     check('DE 🔴 SW: 足りない origin だけを返す',
-        res && res.ok === true && JSON.stringify(res.missing) === JSON.stringify([PAPI, CAS]), JSON.stringify(res))
+        res && res.ok === true && JSON.stringify(res.missing) === JSON.stringify([PAPI, CAS, WEBKICK]), JSON.stringify(res))
     sw = loadSw([LIVE2], () => jsonRes(200, {}))
     res = await sw.send({ type: 'kick:extraPermissions' })
     check('DE 🔴 SW: Kick 連携が無効な人には「足りない」と言わない',
         res && res.ok === true && res.missing.length === 0, JSON.stringify(res))
-    sw = loadSw([...KICK_ALL, LIVE2, PAPI, CAS], () => jsonRes(200, {}))
+    sw = loadSw([...KICK_ALL, LIVE2, PAPI, CAS, WEBKICK], () => jsonRes(200, {}))
     res = await sw.send({ type: 'kick:extraPermissions' })
     check('DE SW: 全部そろっていれば空', res && res.missing.length === 0, JSON.stringify(res))
+    sw = loadSw([...KICK_ALL, LIVE2, PAPI, CAS], () => jsonRes(200, {}))
+    res = await sw.send({ type: 'kick:extraPermissions' })
+    check('DE 🔴 SW: 前回（1.21.x）許可した人には web.kick.com だけが足りない',
+        res && JSON.stringify(res.missing) === JSON.stringify([WEBKICK]), JSON.stringify(res))
+
+    // 画像の中継（doc/09 項目DG）。web.kick.com は API のホストでもあるので、サムネの形だけ通す。
+    const THUMB = 'https://web.kick.com/api/v1/channels/1356658/thumbnail.jpeg?height=720'
+    const imgRes = () => ({ status: 200, ok: true, headers: { get: () => 'image/jpeg' }, arrayBuffer: async () => new Uint8Array([1, 2, 3]).buffer })
+    sw = loadSw([...KICK_ALL, WEBKICK], imgRes)
+    res = await sw.send({ type: 'img:fetch', url: THUMB + '#cache=123' })
+    check('DG 🔴 SW: 表示の印（#cache=）が付いていても中継し、フラグメントは送らない',
+        res && res.ok === true && sw.fetchCalls.length === 1 && sw.fetchCalls[0].url === THUMB, JSON.stringify({ res, calls: sw.fetchCalls.map((c) => c.url) }))
+    sw = loadSw([...KICK_ALL, WEBKICK], imgRes)
+    res = await sw.send({ type: 'img:fetch', url: THUMB })
+    check('DG 🔴 SW: 許可があれば web.kick.com のサムネを中継する',
+        res && res.ok === true && /^data:image\/jpeg;base64,/.test(res.dataUrl || '') && sw.fetchCalls.length === 1 && sw.fetchCalls[0].url === THUMB,
+        JSON.stringify(res))
+    sw = loadSw([...KICK_ALL], imgRes)
+    res = await sw.send({ type: 'img:fetch', url: THUMB })
+    check('DG 🔴 SW: web.kick.com の許可がまだ無ければ取りに行かずに断る（取っても CORS で失敗する）',
+        res && res.ok === false && res.reason === 'no-permission' && sw.fetchCalls.length === 0, JSON.stringify(res))
+    const notThumb = ['https://web.kick.com/api/v1/user', 'https://web.kick.com/api/v1/channels/1/thumbnail.jpeg?height=720&x=1',
+        'https://web.kick.com/api/v1/channels/abc/thumbnail.jpeg', 'https://web.kick.com.evil.test/api/v1/channels/1/thumbnail.jpeg']
+    const leakedImg = []
+    for (const u of notThumb) {
+        sw = loadSw([...KICK_ALL, WEBKICK], imgRes)
+        res = await sw.send({ type: 'img:fetch', url: u })
+        if (!(res && res.ok === false && res.reason === 'not-allowed' && sw.fetchCalls.length === 0)) leakedImg.push(u)
+    }
+    check('DG 🔴 SW: web.kick.com はサムネの形だけ通す（API を読める中継にしない）', leakedImg.length === 0, leakedImg.join(' | '))
 
     // 🔴 追加の許可が通った時に kick.com へ流し込み直さないこと。kickpage.js に二重読み込みの守りは無く、
     //    流し込むと2つ目の実体が動いて取得が二重になる（Kick 連携は ON のままなので既に入っている）。
@@ -4356,16 +4501,34 @@ async function kickEndedProgramsGroup() {
     op.els.kick_extra_grant.handlers.click()
     // 🔴 同期で見る。await を挟んでから request すると Chrome に拒否される（ボタン操作の文脈から外れる）。
     check('DE 🔴 設定ページ: 「許可する」で、押したその場で足りない分だけを要求する',
-        op.requests.length === 1 && JSON.stringify(op.requests[0].origins) === JSON.stringify([PAPI, CAS]),
+        op.requests.length === 1 && JSON.stringify(op.requests[0].origins) === JSON.stringify([PAPI, CAS, WEBKICK]),
         JSON.stringify(op.requests))
     await settle()
     check('DE 設定ページ: 許可されたら「追加の許可」を隠す', op.els.kick_extra.hidden === true)
     op = loadOptions([LIVE2])
     await settle()
     check('DE 🔴 設定ページ: Kick 連携が無効なら出さない', op.els.kick_extra.hidden === true)
+    // 理由の出し分け（足りない許可に合わせる）
+    op = loadOptions([...KICK_ALL])
+    await settle()
+    check('DE 🔴 設定ページ: 全部足りない時は理由を両方出す',
+        op.els.kick_extra_reason_nico.hidden === false && op.els.kick_extra_reason_kickimg.hidden === false)
     op = loadOptions([...KICK_ALL, LIVE2, PAPI, CAS])
     await settle()
+    check('DE 🔴 設定ページ: web.kick.com だけ足りない時は Kick のサムネの理由だけ出す（ニコ生の話をしない）',
+        op.els.kick_extra.hidden === false && op.els.kick_extra_reason_nico.hidden === true && op.els.kick_extra_reason_kickimg.hidden === false,
+        `nico=${op.els.kick_extra_reason_nico.hidden} kickimg=${op.els.kick_extra_reason_kickimg.hidden}`)
+    op = loadOptions([...KICK_ALL, LIVE2, PAPI, CAS, WEBKICK])
+    await settle()
     check('DE 設定ページ: 全部そろっていれば出さない', op.els.kick_extra.hidden === true)
+    const optReasons = vm.runInContext('EXTRA_REASONS', op.ctx)
+    const reasonOrigins = Object.values(optReasons).flat()
+    check('DE 🔴 設定ページ: 後から足した origin には全部理由がある（理由の無い許可を求めない）',
+        vm.runInContext('EXTRA_ORIGINS', op.ctx).every((o) => reasonOrigins.includes(o)),
+        vm.runInContext('EXTRA_ORIGINS', op.ctx).filter((o) => !reasonOrigins.includes(o)).join(', ') || 'ok')
+    const optHtml = rdRaw('static/options.html')
+    check('DE 設定ページ: 理由の段落は全部マークアップにあり、既定は hidden',
+        Object.keys(optReasons).every((id) => new RegExp('id="' + id + '" hidden').test(optHtml)))
     const optExtra = vm.runInContext('EXTRA_ORIGINS', op.ctx)
     const optKickPerm = vm.runInContext('KICK_PERMISSIONS', op.ctx)
     const optReq = vm.runInContext('KICK_REQUEST_PERMISSIONS', op.ctx)
@@ -7545,6 +7708,7 @@ if (real) {
     await liveStatisticsGroup()
     await kickEndedProgramsGroup()
     await kickNewProgramsGroup()
+    await kickThumbNewHostGroup()
     await taintedFrameNotFed()
     await watchPointsResetGroup()
     await elapsedTimeGroup()

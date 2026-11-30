@@ -62,12 +62,13 @@ export function mapKickLivestreamToInfo(s) {
             //    将来 livestreams 側が返すようになれば、その値がそのまま使われる。
             icon: user.profile_pic || '',
         },
-        // 🔴 **`?versionId=` を外す。**
-        //    付いたままだと「その版」を指すので、同じURLを何度取り直しても同じ絵になり、
-        //    新しい絵はリストを取り直さないと手に入らない（＝鮮度がリスト間隔に縛られる）。
-        //    素のURLは最新版を返す（2026-08-04 実測: 1280x720 が取得できた）。
-        //    これでニコ生と同じ「同じURLをキャッシュバスター付きで叩く」方式に乗せられる。
-        thumbnailUrl: stripQuery((s.thumbnail && s.thumbnail.src) || ''),
+        // 🔴 **`?versionId=` だけを外す。他のクエリは残す**（doc/09 項目DG）。
+        //    旧い形（`images.kick.com/video_thumbnails/…?versionId=`）は付いたままだと「その版」を指すので、
+        //    同じURLを何度取り直しても同じ絵になる。素のURLは最新版を返す（2026-08-04 実測）。
+        //    ⚠️ 新しい形（`web.kick.com/api/v1/channels/<番号>/thumbnail.jpeg?height=720`・2026-11 頃から）は
+        //    `height` が解像度の指定で、外すと小さい既定の絵になる。**クエリを丸ごと外さないこと。**
+        //    このホストはクエリにキャッシュよけを付けると 400。sidebar.js の appendCacheParam がフラグメントに付ける。
+        thumbnailUrl: dropVersionId((s.thumbnail && s.thumbnail.src) || ''),
         // srcset を保持しておく。解像度を選べるのは Kick 側の利点で、後で使う。
         thumbnailSrcset: (s.thumbnail && s.thumbnail.srcset) || '',
         isMemberOnly: false,
@@ -87,11 +88,26 @@ export function mapKickLivestreamToInfo(s) {
  * @param {string} raw
  * @returns {string|null}
  */
-/** クエリを落とす。`?versionId=` を外して「最新版」を指すURLにするために使う。 */
-function stripQuery(url) {
-    if (typeof url !== 'string') return ''
-    const q = url.indexOf('?')
-    return q === -1 ? url : url.slice(0, q)
+/**
+ * `versionId` だけを外して「最新版」を指すURLにする。**他のクエリ（`height` 等）は残す。**
+ * 壊れたURLは空にする（カードは配信者アイコンで繋ぐ）。
+ * @param {string} url
+ * @returns {string}
+ */
+export function dropVersionId(url) {
+    if (typeof url !== 'string' || !url) return ''
+    // 🔴 **versionId が無ければ文字列に触らない**（2026-11-30 のレビュー）。URL を組み直すと
+    //    `?height` が `?height=` に、`%20` が `+` に変わる。新しいホストは知らない形に 400 を返す。
+    if (!/[?&]versionId=/.test(url)) return url
+    try {
+        const u = new URL(url)
+        u.searchParams.delete('versionId')
+        return u.toString()
+    } catch (e) {
+        // 組み立てられない形（相対URL等）は従来どおりクエリごと外す
+        const q = url.indexOf('?')
+        return q === -1 ? url : url.slice(0, q)
+    }
 }
 
 export function parseKickTimeToIso(raw) {
@@ -273,8 +289,18 @@ async function fillMissingIcons(programs) {
 // どのオリジンから何が通るか（2026-08-04 実測）:
 //   `images.kick.com`         … **どこからも通らない**（ニコ生ページでも kick.com でも中継が要る）
 //   `*.dlive.nicovideo.jp`    … ニコ生ページからは通る。kick.com からは通らない
+//   `web.kick.com`（2026-11 からの Kick のサムネ・doc/09 項目DG）… **kick.com からだけ通る**
+//      （ACAO は https://kick.com だけ）。ニコ生ページからは通らず、SW もホスト権限が無いので中継できない。
+//      → ニコ生ページでは SW が中継する。**SW のホスト権限（`web.kick.com`・後から足した許可）が要る。**
+//        まだ許可していない人は SW が断り、素のURLで表示だけ確保される（コマは作れない）。
+//      ⚠️ kick.com では中継しない（直接 crossOrigin で読める）。
 
 const KICK_IMAGE_HOST = /^https:\/\/images\.kick\.com\//i
+// 🔴 **SW の WEB_KICK_THUMB と同じ正規表現にすること**（検査 DG が source を突き合わせる）。
+//    ずれると、ページは中継に回すのに SW が毎回 not-allowed で断る（黙ってコマが作れなくなる）。
+//    判定の前にフラグメント（表示の差し替え用の `#cache=…`）を外す。SW も同じことをしている。
+export const WEB_KICK_THUMB = /^https:\/\/web\.kick\.com\/api\/v1\/channels\/\d+\/thumbnail\.jpeg(\?height=\d+)?$/i
+const isWebKickThumb = (url) => typeof url === 'string' && WEB_KICK_THUMB.test(url.split('#')[0])
 const NICO_THUMB_HOST = /^https:\/\/[a-z0-9-]+\.dlive\.nicovideo\.jp\//i
 
 // 同じURLへの取得が重ならないようにする。サムネ更新は全カードを同時に走らせる。
@@ -305,7 +331,7 @@ export async function fetchImageViaWorker(url) {
 
 /** ニコ生の視聴ページ用。**Kick の画像だけ**中継する（ニコ生自身の画像は直接読める）。 */
 export const nicoPageImageProxy = {
-    shouldUse: (url) => KICK_IMAGE_HOST.test(url),
+    shouldUse: (url) => KICK_IMAGE_HOST.test(url) || isWebKickThumb(url),
     fetch: fetchImageViaWorker,
 }
 

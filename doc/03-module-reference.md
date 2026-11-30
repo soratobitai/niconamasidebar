@@ -428,7 +428,7 @@ watch ページ上の「**番組終了ガイド**」を検知して自動移動�
 
 ## render/animatedThumbnail.js 🧪（実験機能 / `feature/animated-thumbnail`）
 
-「動くサムネ」（ホバー中のみ）。**β版・設定でON/OFF（既定OFF）**（`main.js` setup で `setAnimatedThumbnailEnabled(options.animatedThumbnail === 'on')`、onChangedで反映）。詳細は [06-features §15](./06-features.md)。
+「動くサムネ」（ホバー中のみ）。**設定でON/OFF（既定OFF）**（2026-11-30 に β を外した）（`main.js` setup で `setAnimatedThumbnailEnabled(options.animatedThumbnail === 'on')`、onChangedで反映）。詳細は [06-features §15](./06-features.md)。
 
 | エクスポート | 説明 |
 |-------------|------|

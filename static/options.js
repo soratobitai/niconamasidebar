@@ -48,11 +48,21 @@ const KICK_PERMISSIONS = {
 //
 // 🔴 **ここに足した origin は、既に Kick を有効にしている利用者には付かない。**
 //    Chrome は ON にし直すまで聞かないので、下の「追加の許可」でまとめて聞く（doc/09 項目DE）。
+//    - web.kick.com … ニコ生ページで Kick のカードの動くサムネを作るための画像中継（doc/09 項目DG）。
+//      無くても静止サムネは出て更新もされる（コマが作れないだけ）。
 const EXTRA_ORIGINS = [
     'https://live2.nicovideo.jp/*',
     'https://papi.live.nicovideo.jp/*',
     'https://api.cas.nicovideo.jp/*',
+    'https://web.kick.com/*',
 ]
+
+// 「追加の許可について」に出す理由。**足りない origin に合わせて出し分ける**（どれか1つでも足りなければその段落を出す）。
+// 🔴 EXTRA_ORIGINS に足したら、ここにも必ず載せること（理由の無い許可を求めることになる・検査 DE が縛る）。
+const EXTRA_REASONS = {
+    kick_extra_reason_nico: ['https://live2.nicovideo.jp/*', 'https://papi.live.nicovideo.jp/*', 'https://api.cas.nicovideo.jp/*'],
+    kick_extra_reason_kickimg: ['https://web.kick.com/*'],
+}
 const KICK_REQUEST_PERMISSIONS = {
     permissions: KICK_PERMISSIONS.permissions,
     origins: [...KICK_PERMISSIONS.origins, ...EXTRA_ORIGINS],
@@ -122,6 +132,10 @@ async function syncFromPermissions() {
     }
     missingExtraOrigins = missing
     el.extra.hidden = missing.length === 0
+    for (const [id, origins] of Object.entries(EXTRA_REASONS)) {
+        const p = document.getElementById(id)
+        if (p) p.hidden = !origins.some((o) => missing.includes(o))
+    }
     return granted
 }
 
