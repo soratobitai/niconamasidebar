@@ -4582,7 +4582,7 @@ async function kickEndedProgramsGroup() {
     }
     check('DE 🔴 案内の保存キーは設定ではない（optionKeys に入れない）', !optionKeys.includes(PERM_NOTICE_KEY))
 
-    // --- ⑦ 案内の配線（kick.com だけ） ---
+    // --- ⑦ 案内の配線（両ページ・配線は ui/permNotice.js の1つ・項目DH） ---
     const sb = rdRaw('src/render/sidebar.js')
     check('DE 🔴 案内のマークアップの既定は hidden', /<div id="perm_notice" hidden>/.test(sb))
     check('DE 案内の文言', /アップデートで新しい許可が必要になりました/.test(sb) && /id="perm_notice_open"[^>]*>確認する</.test(sb))
@@ -4597,27 +4597,98 @@ async function kickEndedProgramsGroup() {
         bubbleClasses.filter((c) => !mainCss.includes('.' + c)).join(', ') || 'ok')
     check('DE 撤去したお知らせ（#kick_intro）は残っていない',
         !/kick_intro/.test(sb) && !/kick_intro/.test(mainCss))
-    check('DE 🔴 ×で閉じる', /perm_notice_close[\s\S]{0,200}?dismissPermNotice\(\)/.test(kick))
-    const openBlock = (kick.match(/permOpen\.addEventListener\([\s\S]*?\n {8}\}\)/) || [''])[0]
+    // 🔴 **配線は ui/permNotice.js の setupPermNotice 1つ。両ページがそれを呼ぶ**（2026-12-01・項目DH）。
+    //    以前は kick.com 側にだけ書いてあり、ニコ生ページで使う web.kick.com を足した 1.21.2 で
+    //    **ニコ生ページを主に使う人に案内が届かなかった**（利用者報告）。
+    const pn = src('ui/permNotice.js')
+    const mn = src('main.js')
+    check('DE 🔴 ×で閉じる', /perm_notice_close[\s\S]{0,200}?dismissPermNotice\(\)/.test(pn))
+    const openBlock = (pn.match(/open\.addEventListener\([\s\S]*?\n {8}\}\)/) || [''])[0]
     check('DE （空振り防止）「確認する」のハンドラを取り出せている', openBlock.length > 40, `${openBlock.length} 文字`)
     check('DE 🔴 「確認する」は設定ページを開く', /kick:openOptions/.test(openBlock))
     check('DE 🔴 「確認する」では閉じない（許可しないまま戻った人に二度と出なくなる）', !/dismissPermNotice/.test(openBlock))
-    check('DE 🔴 差し込み直すたびに読み直す（SPA の遷移で案内が黙って消えない）',
-        /wireControls\(root\)\s*reflectPermNotice\(\)/.test(kick))
     check('DE 🔴 許可が通ったら消える（権限の変化で読み直す）',
-        /if \(!msg\.granted\) teardown\(\)\s*else reflectPermNotice\(\)/.test(kick))
-    check('DE 別タブで閉じたらこちらも読み直す', /changes\[PERM_NOTICE_KEY\]\) reflectPermNotice\(\)/.test(kick))
+        /msg\.type === 'kick:stateChanged'\) reflectPermNotice\(\)/.test(pn))
+    check('DE 別タブで閉じたらこちらも読み直す', /changes\[PERM_NOTICE_KEY\]\) reflectPermNotice\(\)/.test(pn))
+    check('DE ページへのリスナーは1回だけ（差し込み直しで積み上げない）', /if \(!globalWired\) \{\s*globalWired = true/.test(pn))
+    check('DE 🔴 setupPermNotice は最後に今の状態を反映する（新しい器は hidden で生まれる）',
+        /reflectPermNotice\(\)\s*\}\s*$/.test((pn.match(/export function setupPermNotice\(\) \{[\s\S]*?\n\}/) || [''])[0]))
     // 🔴 先に始まった読み直しが×の後に終わっても、閉じた案内を出し直さない（2026-10-23 のレビュー）。
-    const reflectBody = (kick.match(/async function reflectPermNotice\(\) \{[\s\S]*?\n\}/) || [''])[0]
-    const dismissBody = (kick.match(/function dismissPermNotice\(\) \{[\s\S]*?\n\}/) || [''])[0]
+    const reflectBody = (pn.match(/export async function reflectPermNotice\(\) \{[\s\S]*?\n\}/) || [''])[0]
+    const dismissBody = (pn.match(/export function dismissPermNotice\(\) \{[\s\S]*?\n\}/) || [''])[0]
     check('DE （空振り防止）読み直しと×の本体を取り出せている', reflectBody.length > 80 && dismissBody.length > 40)
     check('DE 🔴 読み直しは最後に始まった1回だけ反映する',
         /const gen = \+\+permNoticeGen/.test(reflectBody)
         && reflectBody.indexOf('if (gen !== permNoticeGen) return') > reflectBody.indexOf('await Promise.all')
         && reflectBody.indexOf('if (gen !== permNoticeGen) return') < reflectBody.indexOf('setPermNoticeVisible('))
     check('DE 🔴 ×は走っている読み直しを無効にする', /permNoticeGen\+\+/.test(dismissBody))
-    check('DE 🔴 ニコ生ページには配線しない（足した origin はどれも kick.com 上の中継用）',
-        !/perm_notice|PermNotice/.test(src('main.js')))
+    // 両ページの配線
+    check('DE 🔴 kick.com は差し込み直すたびに setupPermNotice を呼ぶ',
+        /wireControls\(root\)\s*setupPermNotice\(\)/.test(kick))
+    check('DE 🔴 ニコ生ページも setupPermNotice を呼ぶ（web.kick.com はニコ生ページで使う許可・項目DH）',
+        /reflectOptions\(\);\s*setupPermNotice\(\);/.test(mn) && /import \{ setupPermNotice \} from '\.\/ui\/permNotice\.js'/.test(mn))
+    check('DE 🔴 各ページは自前で配線しない（片方にだけ書くと、また片方が抜ける）',
+        !/perm_notice|reflectPermNotice|dismissPermNotice|permNoticeGen/.test(kick)
+        && !/perm_notice|reflectPermNotice|dismissPermNotice|permNoticeGen/.test(mn))
+
+    // ⑧ setupPermNotice を偽の DOM で実際に動かす（どちらのページでも同じ関数が動く）
+    {
+        const { setupPermNotice } = await import('../src/ui/permNotice.js')
+        const { installMockDom, createElement } = await import('./mock-dom.mjs')
+        const savedChrome2 = globalThis.chrome
+        const dom = installMockDom()
+        const sent = []
+        const stored = {}
+        let missingNow = [WEBKICK]
+        globalThis.chrome = {
+            runtime: {
+                id: 'test', lastError: undefined,
+                sendMessage: (msg, cb) => {
+                    sent.push(msg.type)
+                    if (msg.type === 'kick:extraPermissions') queueMicrotask(() => cb({ ok: true, granted: true, missing: missingNow }))
+                    else if (cb) queueMicrotask(() => cb({ ok: true }))
+                },
+                onMessage: { addListener: (fn) => { globalThis.__permMsgListener = fn } },
+            },
+            storage: {
+                local: {
+                    get: (k, cb) => queueMicrotask(() => cb({ [k]: stored[k] })),
+                    set: (o, cb) => { Object.assign(stored, o); queueMicrotask(() => cb && cb()) },
+                },
+                onChanged: { addListener: () => {} },
+            },
+        }
+        try {
+            const notice = createElement('div'); notice.id = 'perm_notice'; notice.hidden = true
+            const closeBtn = createElement('button'); closeBtn.id = 'perm_notice_close'
+            const openBtn = createElement('button'); openBtn.id = 'perm_notice_open'
+            notice.appendChild(closeBtn); notice.appendChild(openBtn); dom.root.appendChild(notice)
+            const ev = { preventDefault() {}, stopPropagation() {} }
+            setupPermNotice()
+            await settle()
+            check('DE 🔴 案内（実動）: 足りない許可があれば吹き出しが出る', notice.hidden === false, `hidden=${notice.hidden}`)
+            openBtn.fire('click', ev)
+            await settle()
+            check('DE 🔴 案内（実動）:［確認する］は設定ページを開き、吹き出しは閉じない',
+                sent.includes('kick:openOptions') && notice.hidden === false, `${sent.join(',')} hidden=${notice.hidden}`)
+            closeBtn.fire('click', ev)
+            await settle()
+            check('DE 🔴 案内（実動）:［×］で閉じて、閉じた origin を保存する',
+                notice.hidden === true && JSON.stringify(stored.permNoticeDismissedOrigins) === JSON.stringify([WEBKICK]),
+                `hidden=${notice.hidden} saved=${JSON.stringify(stored.permNoticeDismissedOrigins)}`)
+            // 許可が通った（権限の変化が届いた）ら読み直して消える
+            stored.permNoticeDismissedOrigins = []
+            notice.hidden = false
+            missingNow = []
+            if (typeof globalThis.__permMsgListener === 'function') globalThis.__permMsgListener({ type: 'kick:stateChanged', granted: true })
+            await settle()
+            check('DE 🔴 案内（実動）: 許可が通ったら（kick:stateChanged）読み直して消える', notice.hidden === true, `hidden=${notice.hidden}`)
+        } finally {
+            dom.restore()
+            globalThis.chrome = savedChrome2
+            delete globalThis.__permMsgListener
+        }
+    }
 }
 
 /**

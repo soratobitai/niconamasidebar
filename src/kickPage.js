@@ -23,7 +23,7 @@
 
 import './styles/main.css'
 import './styles/kickPage.css'
-import { watchTargetIdOf, buildSidebarShell, startElapsedTicker, makeProgramElement, applyRankAttributes, applyProgramInfoToCard, syncServiceTabs, setKickNotice, setPermNoticeVisible, setNicoNotice, NICO_NOTICE_NONE, NICO_NOTICE_AUTH, NICO_NOTICE_UNREACHABLE, setupServiceTabHandlers, updateThumbnailsFromStorage, setAnimThumbnailFeed, setThumbnailImageProxy, flipReorder, reapplyRankAttributes, releaseThumbnailBlobs, cardIdOf, setReloadButtonLoading, shouldOpenSidebarAtStart, autoUpdateIntervalMs } from './render/sidebar.js'
+import { watchTargetIdOf, buildSidebarShell, startElapsedTicker, makeProgramElement, applyRankAttributes, applyProgramInfoToCard, syncServiceTabs, setKickNotice, setNicoNotice, NICO_NOTICE_NONE, NICO_NOTICE_AUTH, NICO_NOTICE_UNREACHABLE, setupServiceTabHandlers, updateThumbnailsFromStorage, setAnimThumbnailFeed, setThumbnailImageProxy, flipReorder, reapplyRankAttributes, releaseThumbnailBlobs, cardIdOf, setReloadButtonLoading, shouldOpenSidebarAtStart, autoUpdateIntervalMs } from './render/sidebar.js'
 import { setAnimatedThumbnailEnabled, teardownAnimatedThumbnails, ingestAnimatedThumbnailFrame, isAnimatedThumbnailEnabled } from './render/animatedThumbnail.js'
 import { sortPrograms } from './utils/sorting.js'
 import { orderComparator } from './utils/programOrder.js'
@@ -35,7 +35,7 @@ import { applyLiveStatistics } from './services/liveStatistics.js'
 import { EndedProgramFilter } from './services/endedPrograms.js'
 import { mergeProgramSources, seedNewProgramsToStorage, chaseLiveThumbIfYoung, needsLiveThumbChase } from './services/newPrograms.js'
 import { interpretProgramInfoResponse } from './services/api.js'
-import { PERM_NOTICE_KEY, shouldShowPermNotice, readMissingPermissions, readPermNoticeDismissed, savePermNoticeDismissed } from './ui/permNotice.js'
+import { setupPermNotice } from './ui/permNotice.js'
 import { getOptions as getOptionsFromStorage, upsertProgramInfos, getProgramInfos, setSidebarWidth } from './services/storage.js'
 import { setupOptionsHandler } from './handlers/optionsHandler.js'
 import { AppState } from './core/AppState.js'
@@ -178,38 +178,9 @@ function insertSidebar() {
     // **設定を「ON（常に開く）」にしても効かなかった**（記憶と同じ動きになっていた）。
     setOpen(shouldOpenSidebarAtStart(options), { save: false })
     wireControls(root)
-    // 🔴 **差し込み直すたびに反映する。** 新しい器は hidden で生まれるので、
-    //    ここで読み直さないと SPA の遷移で案内が黙って消える。
-    reflectPermNotice()
-}
-
-// 最後に読んだ「まだ許可されていない origin」。×で閉じる時に、この一覧を「閉じた」として覚える。
-let lastMissingPermissions = []
-// 案内の読み直しの世代。最後に始まった1回だけが画面に反映できる。
-let permNoticeGen = 0
-
-/**
- * 追加の許可の案内を出すかどうかを決めて反映する。**判断はここ1箇所**（doc/09 項目DE）。
- * ⚠️ 非同期で2つ読む（足りない origin／閉じた origin）。どちらも「分からない時は出さない」に倒す。
- */
-async function reflectPermNotice() {
-    const gen = ++permNoticeGen
-    const [missing, dismissed] = await Promise.all([readMissingPermissions(), readPermNoticeDismissed()])
-    // 🔴 **後から始まった読み直し、または×が先に済んでいたら反映しない**（2026-10-23 のレビューで直した）。
-    //    先に始まった読み直しが×の後に終わると、閉じる前の「閉じた一覧」で案内を出し直していた。
-    if (gen !== permNoticeGen) return
-    if (Array.isArray(missing)) lastMissingPermissions = missing
-    setPermNoticeVisible(shouldShowPermNotice({ missing, dismissed }))
-}
-
-/**
- * ×で閉じる。**その時足りなかった origin では二度と出さない。**
- * 🔴 画面を先に閉じてから保存する。保存に失敗しても押した手応えは返す。
- */
-function dismissPermNotice() {
-    permNoticeGen++ // 走っている読み直しの結果で出し直さない（保存が済めば storage の変化で読み直す）
-    setPermNoticeVisible(false)
-    savePermNoticeDismissed(lastMissingPermissions)
+    // 追加の許可の案内（doc/09 項目DE・DH）。**配線も判断も ui/permNotice.js の1つ**（ニコ生ページと同じ）。
+    // 🔴 差し込み直すたびに呼ぶ。新しい器は hidden で生まれるので、読み直さないと案内が黙って消える。
+    setupPermNotice()
 }
 
 /** いま適用されているサイドバー幅（px）。列数計算と body を寄せる量の両方がこれを使う。 */
@@ -568,23 +539,6 @@ function wireControls(root) {
 
     const reload = root.querySelector('#reload_programs')
     if (reload) reload.addEventListener('click', () => refreshPrograms())
-
-    // 追加の許可の案内（doc/09 項目DE）。許可そのものは設定ページでしか取れない
-    // （`chrome.permissions.request()` はコンテンツスクリプトから呼べない）ので、「確認する」は設定ページを開くだけ。
-    // ⚠️ 「確認する」では閉じない。許可されれば権限の変化（kick:stateChanged）で消える。
-    //    押しただけで閉じると、許可しないまま戻った人に二度と出なくなる。
-    const permClose = root.querySelector('#perm_notice_close')
-    if (permClose) permClose.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); dismissPermNotice() })
-    const permOpen = root.querySelector('#perm_notice_open')
-    if (permOpen) {
-        permOpen.addEventListener('click', (e) => {
-            e.preventDefault()
-            e.stopPropagation()
-            try {
-                chrome.runtime.sendMessage({ type: 'kick:openOptions' }, () => { void chrome.runtime.lastError })
-            } catch (err) { /* 拡張が無効化されている */ }
-        })
-    }
 
     enableSidebarLineDrag(root)
 
@@ -1218,15 +1172,11 @@ async function init() {
         chrome.runtime.onMessage.addListener((msg) => {
             if (!msg || msg.type !== 'kick:stateChanged') return
             if (!msg.granted) teardown()
-            // 設定ページで追加の許可が通ったら案内を消す（doc/09 項目DE）。
-            else reflectPermNotice()
         })
     } catch (e) { /* 拡張が無効化されている */ }
 
     try {
         chrome.storage.onChanged.addListener((changes) => {
-            // 別のタブで案内を閉じたら、こちらも読み直す（doc/09 項目DE）。
-            if (changes[PERM_NOTICE_KEY]) reflectPermNotice()
             if (changes.sidebarTheme) {
                 options.sidebarTheme = changes.sidebarTheme.newValue
                 applyTheme(options.sidebarTheme)
