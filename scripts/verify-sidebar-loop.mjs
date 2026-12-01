@@ -4527,6 +4527,12 @@ async function kickEndedProgramsGroup() {
         vm.runInContext('EXTRA_ORIGINS', op.ctx).every((o) => reasonOrigins.includes(o)),
         vm.runInContext('EXTRA_ORIGINS', op.ctx).filter((o) => !reasonOrigins.includes(o)).join(', ') || 'ok')
     const optHtml = rdRaw('static/options.html')
+    // 🔴 「許可しなくてもこれまでどおり」と書かないこと（2026-12-01・利用者指摘）。web.kick.com を許可しないと
+    //    ニコ生ページの Kick の動くサムネは動かない（項目DG）。事実と違ううえ、許可しなくてよいと読める。
+    const optJsStrings = stripComments(rdRaw('static/options.js'))
+    check('DE 🔴 設定ページ: 「許可しなくてもこれまでどおり」と書かない（事実と違う・許可しなくてよいと読める）',
+        !/これまでどおり|従来どおり/.test(rdRaw('static/options.html').replace(/<!--[\s\S]*?-->/g, ''))
+        && !/'[^'\n]*(これまでどおり|従来どおり)[^'\n]*'/.test(optJsStrings))
     check('DE 設定ページ: 理由の段落は全部マークアップにあり、既定は hidden',
         Object.keys(optReasons).every((id) => new RegExp('id="' + id + '" hidden').test(optHtml)))
     const optExtra = vm.runInContext('EXTRA_ORIGINS', op.ctx)
