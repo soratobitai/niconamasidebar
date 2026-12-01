@@ -22,6 +22,7 @@ import { setAnimatedThumbnailEnabled, teardownAnimatedThumbnails, ingestAnimated
 import './services/followPageSource.js'
 import { nicoPageImageProxy } from './services/kickSource.js'
 import { onExtensionInvalidated } from './utils/extensionAlive.js'
+import { setupPermNotice } from './ui/permNotice.js'
 
 // アプリケーション状態を管理するインスタンス
 const appState = new AppState();
@@ -135,6 +136,9 @@ const setup = async () => {
 
     // オプション設定を反映（insertSidebar後に実行）
     reflectOptions();
+    // 追加の許可の案内（doc/09 項目DE・DH）。**kick.com と同じ関数。** ニコ生ページでも出す
+    // （web.kick.com はニコ生ページで Kick の動くサムネを作るための許可で、ここを見る人に届かないと意味が無い）。
+    setupPermNotice();
     
     // Managerの初期化
     loadingManager = new LoadingManager(appState, loadingSessionTimeoutMs);
