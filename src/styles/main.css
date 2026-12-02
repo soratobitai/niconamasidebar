@@ -106,8 +106,13 @@ body.nicosidebar-light,
 #sidebar::-webkit-scrollbar {
     display: none;
 }
+/* 開閉のアニメの長さ。**両ページ共通の1つ**（2026-12-02・利用者決定でニコ生の 0.5秒に揃えた・doc/09 項目DJ-16）。
+   kick.com は kickPage.css でこの値を使う（以前は 0.18秒で、ニコ生ページより速かった）。 */
+:root {
+    --nns-open-duration: 0.5s;
+}
 .sidebar_transition {
-    transition: all 0.5s;
+    transition: all var(--nns-open-duration);
 }
 #sidebar_container {
     position: absolute;
@@ -1070,6 +1075,15 @@ html.nns-overlay body > #sidebar_line {
     top: 0;
     left: var(--nns-sb-w, 0px);
     z-index: 2147483001; /* 中身より上。閉じている時に掴めなくならないように */
+}
+
+/* 自動移動のモーダルは、重ねる時のサイドバーと境目ラインより上（2026-12-02・doc/09 項目DJ-17）。
+   寄せる時と同じく、カウントダウン中はサイドバーごと暗くして触れなくする。
+   以前は 10001 のままで、重ねる時だけサイドバーと境目ラインが暗幕の上に出ていた。
+   kick.com は kickPage.css で同じ値にしてある。
+   ⚠️ `body >` で限定する（重ねる用の規則はすべてそうする・検査 CE）。モーダルは body 直下に作られる（AutoNextManager）。 */
+html.nns-overlay body > #auto_next_modal {
+    z-index: 2147483002;
 }
 
 /* 追加の許可の案内（#perm_notice・doc/09 項目DE）。設定アイコンの真下に吹き出し（.nns_bubble_*）で出す。

@@ -9,6 +9,8 @@ import { autoNextListWaitMaxMs, autoNextCountdownMs } from '../config/constants.
 export class AutoNextManager {
     constructor(appState) {
         this.appState = appState;
+        // 監視の世代。stopWatcher のたびに進める（下の startWatcher の説明を参照）。
+        this._watchGen = 0;
     }
 
     /**
@@ -250,13 +252,21 @@ export class AutoNextManager {
      */
     startWatcher(updateSidebarFn = null, observeFn = observeProgramEnd) {
         this.stopWatcher();
-        
+        // 🔴 **止めた（張り直した）後に、前の監視の続きに移動を始めさせないこと**（2026-12-02 のレビュー・doc/09 項目DJ-4）。
+        //    下のコールバックはリストの取り直しを最大 autoNextListWaitMaxMs 待つ。その間に
+        //    kick.com で別のチャンネルへ移る（監視が張り直される）／自動移動を OFF にすると、
+        //    待ち明けに**今のページから**移動先を選び、自分で選んだチャンネルから連れ出していた。
+        //    世代と「終了を見たページ」の両方で確かめる（張り直しは定期の突き合わせで最大 500ms 遅れるため）。
+        const gen = this._watchGen;
+
         const stopper = observeFn(async (firstSinceArmed) => {
+            if (gen !== this._watchGen) return;
             // 多重進入抑止
             if (this.appState.autoNext.scheduled || this.appState.autoNext.selectingNext) {
                 return;
             }
             this.appState.autoNext.selectingNext = true;
+            const endedAtId = watchTargetIdOf(location.href);
 
             try {
                 // 最新の番組リストを取得（循環依存回避のため main.js から関数を注入）
@@ -285,6 +295,8 @@ export class AutoNextManager {
                         new Promise((resolve) => setTimeout(resolve, autoNextListWaitMaxMs)),
                     ]);
                 }
+                // 待っている間に止められた・別のページへ移った時は、この終了はもう関係ない。
+                if (gen !== this._watchGen || watchTargetIdOf(location.href) !== endedAtId) return;
                 // 移動先の選び方は**両ページで共有**（render/sidebar.js の pickAutoNextTarget）。
                 // ・サービスをまたいでよい（Kick のカードへも飛ぶ）
                 // ・タブで分けている時は**見えているタブ**からだけ選ぶ
@@ -315,8 +327,8 @@ export class AutoNextManager {
                 }
             } catch (_e) {}
             finally {
-                // 次回の検出に備えて解除
-                this.appState.autoNext.selectingNext = false;
+                // 次回の検出に備えて解除。⚠️ 張り直された後なら触らない（新しい監視の印を消してしまう。stopWatcher が既に戻している）。
+                if (gen === this._watchGen) this.appState.autoNext.selectingNext = false;
             }
         });
         
@@ -327,6 +339,7 @@ export class AutoNextManager {
      * 視聴中番組の終了監視を停止
      */
     stopWatcher() {
+        this._watchGen++; // 前の監視のコールバックが待ち明けに動かないように
         if (this.appState.autoNext.liveStatusStopper) {
             try { this.appState.autoNext.liveStatusStopper(); } catch (_e) {}
             this.appState.autoNext.liveStatusStopper = null;

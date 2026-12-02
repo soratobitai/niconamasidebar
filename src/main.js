@@ -54,6 +54,9 @@ let elems = {};
 let loadingManager = null;
 let autoNextManager = null;
 let updateManager = null;
+// 開閉・幅・寄せ幅の制御。**setup の中で作るが、onChanged（モジュール直下）からも使う**ので外に置く
+// （2026-12-02・doc/09 項目DJ-2。以前は setup の中の const で、他タブで置き方を変えると ReferenceError になっていた）。
+let sidebarControl = null;
 
 // localStorage初期化
 if (!localStorage.getItem('programInfos')) {
@@ -161,11 +164,18 @@ const setup = async () => {
     // 経過時間の書き換え（doc/09 項目CX）。取得はしない・DOM の文字列だけ。
     startElapsedTicker();
 
-    // サイドバーの開閉/幅の状態。ドラッグ中は onMouseMove が sidebarWidth.value を即時更新する。
+    // サイドバーの開閉/幅の状態。ドラッグ中は境目の pointermove（sidebarControl）が sidebarWidth.value を即時更新する。
     // 列数計算(setProgramContainerWidth)は開閉アニメの「途中幅」ではなく、この「意図した幅」を使う
     // ことで、開閉中の列パタつき（1列⇔多列の切替でサムネが一瞬巨大化する崩れ）を防ぐ。
+    // 🔴 **表示している幅は1つ**（2026-12-02 の3回目のレビュー）。`appState.sidebar.width`（UpdateManager と
+    //    カードの大きさの設定が列数の計算に読む）と `state.sidebarWidth.value`（sidebarControl が書く）を同じ値にする。
+    //    別々に持つと、画面に収めた幅と列数の計算に使う幅が食い違い、狭い窓で列数が行ったり来たりした。
+    //    ⚠️ 設定の幅（保存値）は sidebarControl の中（preferredWidth）が持つ。ここは表示している幅。
     const state = {
-        sidebarWidth: { value: appState.sidebar.width },
+        sidebarWidth: {
+            get value() { return appState.sidebar.width; },
+            set value(v) { appState.sidebar.width = v; },
+        },
         isOpenSidebar: { value: appState.sidebar.isOpen },
     };
 
@@ -175,6 +185,8 @@ const setup = async () => {
     // ウィンドウサイズの変更時（デバウンスを短縮してカクカク感を軽減）
     const onResizeHandler = debounce(() => {
         adjustWatchPageChild(elems);
+        // 画面の大きさが変わったら、設定の幅から表示する幅を収め直す（狭い時に開いても、広くなれば戻る・2026-12-02）
+        if (sidebarControl) sidebarControl.refitWidth();
         sidebarControl.setRootWidth();
         // 意図した幅で列数を決める（アニメ中の途中幅では列がパタつくため）
         setProgramContainerWidth(elems, state.sidebarWidth.value);
@@ -200,7 +212,7 @@ const setup = async () => {
     // サイドバーのサイズ変更時
     const resizeObserver_sidebar = new ResizeObserver((e) => {
         // 開閉アニメ中の途中幅(offsetWidth)ではなく「意図した幅」で列数を決める。
-        // ドラッグ中は onMouseMove が sidebarWidth.value を即時更新するので幅追従は保たれる。
+        // ドラッグ中は境目の pointermove が sidebarWidth.value を即時更新するので幅追従は保たれる。
         const width = state.sidebarWidth.value;
         setProgramContainerWidth(elems, width);
 
@@ -276,7 +288,7 @@ const setup = async () => {
     });
 
     // サイドバーOPEN/CLOSEボタン（state は上部で定義済み）
-    const sidebarControl = createSidebarControl(elems, state);
+    sidebarControl = createSidebarControl(elems, state);
     const sidebarBtn = document.getElementById('sidebar_button');
     if (sidebarBtn) {
         sidebarBtn.addEventListener('click', function (e) {
@@ -425,6 +437,10 @@ async function handleSidebarOpenStateChange(open) {
         resetSidebarSchedule();
         // サムネ側も同様に期限表を置き直す（cleanup 後に生き残ったページではここで再武装される）
         if (updateManager) updateManager._refreshThumbSchedule();
+        // 🔴 この後の手動更新が全件を取り直すので、閉じている間に過ぎた期限を先へ送る（2026-12-02）。
+        //    送らないと、上の張り直しが 0ms でループを起こし、手動更新が始まる前に同じサムネを取ってしまう。
+        //    ⚠️ performManualUpdate の頭でも送るが、それは rAF／100ms 後なので、ここでも送る必要がある。
+        if (updateManager) updateManager._deferThumbsForManualUpdate();
 
         // データ更新は非同期で実行（サイドバー開閉アニメーションをブロックしない）。
         // rAF で次フレームへ回し、裏タブ用に setTimeout のフォールバックも張る。
@@ -536,21 +552,19 @@ chrome.storage.onChanged.addListener(function (changes) {
         const container = document.getElementById('liveProgramContainer');
         if (container) sortPrograms(container);
     }
-    if (changes.isOpenSidebar) {
-        const newIsOpen = changes.isOpenSidebar.newValue;
-        // 自タブのトグル操作は同期的に反映＆ handleSidebarOpenStateChange 呼び済み。
-        // storage.onChanged は書いた自タブでも発火するため、未反映（＝他タブ由来）の時だけ処理して
-        // 開閉あたり リスト取得 が2回走る二重発火を防ぐ。
-        if (appState.sidebar.isOpen !== newIsOpen) {
-            options.isOpenSidebar = newIsOpen;
-            appState.sidebar.isOpen = newIsOpen;
-            // 開閉に応じて停止/再開・即時更新
-            handleSidebarOpenStateChange(appState.sidebar.isOpen);
-        }
-    }
+    // 🔴 **他のタブの開閉（isOpenSidebar）は受けない**（2026-12-02・doc/09 項目DJ-3）。
+    //    開閉は各タブの UI の状態（項目AC-2）で、storage の値は「次に開いた時の記憶」でしかない。
+    //    以前はここで他タブ由来の値を受けて**内部の状態（更新を回すか）だけ**切り替えており、画面は開閉しなかった。
+    //    kick.com で閉じると、開いて見えるこのタブの更新が止まっていた。kick.com も受けていない。
     if (changes.sidebarWidth) {
-        options.sidebarWidth = changes.sidebarWidth.newValue;
-        appState.sidebar.width = changes.sidebarWidth.newValue;
+        // 🔴 **画面の幅にも当てる**（doc/09 項目DJ-7）。以前は値を覚えるだけで、列数だけ新しい幅で計算され見た目とずれた。
+        //    自タブのドラッグ後にも届くが、同じ幅を当て直すだけで害は無い。上下限は両ページ共通（項目DJ-8）。
+        const width = sidebarControl
+            ? sidebarControl.applyWidthFromOtherTab(changes.sidebarWidth.newValue)
+            : changes.sidebarWidth.newValue;
+        options.sidebarWidth = width;
+        // 表示している幅（appState.sidebar.width）は sidebarControl が画面に収めて書く。作る前だけここで覚える。
+        if (!sidebarControl) appState.sidebar.width = width;
     }
     if (changes.sidebarTheme) {
         options.sidebarTheme = changes.sidebarTheme.newValue;

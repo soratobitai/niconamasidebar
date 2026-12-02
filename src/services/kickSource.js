@@ -160,6 +160,24 @@ export async function fetchKickPrograms() {
 }
 
 /**
+ * この周期に並べる Kick の番組を決める。**両ページ共通の1関数**（doc/09 項目DJ-1）。
+ * - 取れた → その結果
+ * - 権限なし（連携 OFF・chrome://extensions で外された）→ 空
+ * - それ以外の失敗 → 前回の結果を据え置く
+ * @param {{ok:boolean, programs?:Array, reason?:string}} res `fetchKickPrograms` の戻り値
+ * @param {Array} previous 前回この関数が返したもの
+ * @returns {Array}
+ */
+export function kickProgramsForCycle(res, previous) {
+    if (res && res.ok && Array.isArray(res.programs)) return res.programs
+    // 🔴 「権限なし」は Kick 連携が OFF の状態。据え置かず空にする（doc/09 項目DJ-1）。
+    //    据え置くと、OFF にしてその場で消したカードが次の周期で戻ってきて、リロードまで残る。
+    if (res && res.reason === 'no-permission') return []
+    // それ以外の失敗（通信の揺れ等）は前回の結果を据え置く（点滅させない・項目BF-2 と同じ考え方）
+    return Array.isArray(previous) ? previous : []
+}
+
+/**
  * その失敗は「Kick にログインし直せば直るもの」か。**判定はここだけに書く。**
  *
  * 🔴 **一時的な失敗で真を返さないこと。** `network` / `http` / `rate-limited` / `parse` は

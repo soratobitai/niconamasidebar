@@ -1,16 +1,17 @@
 import { fetchLivePrograms, fetchProgramInfo, fetchProgramInfoWithStatus } from '../services/api.js';
 import { fetchFollowedProgramsViaPage } from '../services/followPageSource.js';
 import { getProgramInfos as getProgramInfosFromStorage, upsertProgramInfos } from '../services/storage.js';
-import { fetchKickPrograms, isKickSessionLost } from '../services/kickSource.js';
+import { fetchKickPrograms, isKickSessionLost, kickProgramsForCycle } from '../services/kickSource.js';
 import { makeProgramElement, applyRankAttributes, updateThumbnailsFromStorage, flipReorder, applyProgramInfoToCard, releaseThumbnailBlobs, syncServiceTabs, setKickNotice, setNicoNotice, NICO_NOTICE_NONE, NICO_NOTICE_AUTH, NICO_NOTICE_UNREACHABLE, cardIdOf, autoUpdateIntervalMs } from '../render/sidebar.js';
 import { setProgramContainerWidth } from '../ui/layout.js';
 import { sortPrograms } from '../utils/sorting.js';
-import { orderComparator } from '../utils/programOrder.js';
-import { updateThumbnailInterval, kickThumbnailInterval, manualThumbWaitMaxMs, reorderFlipDurationMs, minLoadingDurationMs, fallbackUpdateIntervalSec, endedByAutoNextValidMs } from '../config/constants.js';
+import { orderComparator, orderByBeginAtDesc } from '../utils/programOrder.js';
+import { updateThumbnailInterval, manualThumbWaitMaxMs, reorderFlipDurationMs, minLoadingDurationMs, fallbackUpdateIntervalSec, endedByAutoNextValidMs } from '../config/constants.js';
 import { checkExtensionAlive } from '../utils/extensionAlive.js';
 import { EndedProgramFilter } from '../services/endedPrograms.js';
 import { mergeProgramSources, seedNewProgramsToStorage, chaseLiveThumbIfYoung } from '../services/newPrograms.js';
 import { takeEndedByAutoNext } from '../services/status.js';
+import { thumbCycleMsFor, syncThumbDueTable, pickDueThumb, thumbNextDelayMs } from '../services/thumbSchedule.js';
 
 /**
  * 更新処理とタイマーの管理
@@ -197,8 +198,8 @@ export class UpdateManager {
         const el = (idOrEl && typeof idOrEl === 'object')
             ? idOrEl
             : (idOrEl ? document.getElementById(idOrEl) : null);
-        const isKick = !!(el && typeof el.getAttribute === 'function' && el.getAttribute('data-service') === 'kick');
-        return isKick ? kickThumbnailInterval * 1000 : this._currentThumbCycleMs();
+        // 周期の決め方は kick.com と同じ1関数（doc/09 項目DJ-6）。
+        return thumbCycleMsFor(el, this._currentThumbCycleMs());
     }
 
     /**
@@ -212,40 +213,30 @@ export class UpdateManager {
         if (!this._thumbLoopRunning) return;
         const container = document.getElementById('liveProgramContainer');
         if (!container) return;
-        const cycleMs = this._currentThumbCycleMs();
-        const cards = Array.from(container.children);
-        const present = new Set();
-        const now = Date.now();
         // 表が空＝これは「読み込み直後の初回一斉配布」。途中で増えた新着カードとは扱いを分ける。
-        // （forEach の中で size を見ると、1件配った時点で判定が裏返ってしまう）
+        // （配りながら size を見ると、1件配った時点で判定が裏返ってしまう）
         const initialAssignment = this._thumbDueAt.size === 0;
-        cards.forEach((el, i) => {
-            const id = el && el.id;
-            if (!id) return;
-            present.add(id);
-            if (!this._thumbDueAt.has(id)) {
-                // 期限の配り方は2通りだけ。**機械的な位相分散はしない**（利用者判断・2026-08-01）。
-                //
-                //   ・読み込み直後の一斉配布 / 手動更新中 → `今 + 20秒`
-                //     この2つの場面では performManualUpdate が全カードをまとめて取得済み。
-                //     ここで「今すぐ」を配ると、同じ <img> に2本目の取得が重なる（新規カードは
-                //     dataset.lastSuccessAt/key が未設定なので TTL ガードが素通りする）。
-                //   ・途中で増えた新着カード → `今すぐ`
-                //     一斉取得は走っていないので待つ理由が無い。他の番組の期限は未来なので、
-                //     新着が「いちばん古い期限」になり次の起床で真っ先に処理される。
-                //
-                // 以前は周期内へ均等配置していたが、それは「同時に取ると帯域を分け合って遅くなる」
-                // という前提の細工だった。実際の重さは回線ではなく相手の応答待ちで、重ねても問題ない
-                // （doc/09 項目BD）。ズレは「各番組の取得が終わってから20秒」で自然に生まれる。
-                const deferred = initialAssignment || this.isPerformingManualUpdate;
-                // 要素をそのまま渡す（引き直さない）。
-                this._thumbDueAt.set(id, deferred ? now + this._thumbCycleMsFor(el) : now);
-            }
+        // 期限の配り方は2通りだけ。**機械的な位相分散はしない**（利用者判断・2026-08-01）。
+        //
+        //   ・読み込み直後の一斉配布 / 手動更新中 → `今 + 20秒`
+        //     この2つの場面では performManualUpdate が全カードをまとめて取得済み。
+        //     ここで「今すぐ」を配ると、同じ <img> に2本目の取得が重なる（新規カードは
+        //     dataset.lastSuccessAt/key が未設定なので TTL ガードが素通りする）。
+        //   ・途中で増えた新着カード → `今すぐ`
+        //     一斉取得は走っていないので待つ理由が無い。他の番組の期限は未来なので、
+        //     新着が「いちばん古い期限」になり次の起床で真っ先に処理される。
+        //
+        // 以前は周期内へ均等配置していたが、それは「同時に取ると帯域を分け合って遅くなる」
+        // という前提の細工だった。実際の重さは回線ではなく相手の応答待ちで、重ねても問題ない
+        // （doc/09 項目BD）。ズレは「各番組の取得が終わってから20秒」で自然に生まれる。
+        const deferred = initialAssignment || this.isPerformingManualUpdate;
+        // 配り方・消えた番組の期限の解放は kick.com と同じ1関数（doc/09 項目DJ-6）。
+        // 要素をそのまま渡す（引き直さない）。
+        syncThumbDueTable(this._thumbDueAt, container.children, {
+            now: Date.now(),
+            deferNew: deferred,
+            cycleMsFor: (el) => this._thumbCycleMsFor(el),
         });
-        // 消えた番組の期限を解放
-        for (const id of Array.from(this._thumbDueAt.keys())) {
-            if (!present.has(id)) this._thumbDueAt.delete(id);
-        }
     }
 
     /**
@@ -268,6 +259,25 @@ export class UpdateManager {
         this._scheduleThumbTick(this._thumbNextDelayMs());
     }
 
+    /**
+     * 手動更新（開いた時・更新ボタン）が全件をまとめて取り直す前に、今の期限を全部「今＋周期」へ送る。
+     *
+     * 🔴 **送らないと、同じサムネを2回取る**（2026-12-02・利用者「サムネを２回取るのも直してください」）。
+     *    閉じている間はループが素通りするので、期限は過ぎたまま残る。開くと `_refreshThumbSchedule` が
+     *    「いちばん早い期限まで」＝0ms で起こし、過ぎたカードをループが1枚ずつ取る。その直後に手動更新が
+     *    全件を取り直す。更新ボタンでも、手動更新の間に期限が来たカードは同じことになる。
+     *    kick.com も同じ考え方（手動更新の最中は期限を先へ置く・doc/09 項目DJ の3回目のレビュー 9）。
+     * ⚠️ 取得中の番組は、取り終えた時点で期限が「今＋周期」に置き直されるので触らなくてよい。
+     * ⚠️ 手動更新が取り直せなかった時（背景タブなど）は、1周期後にループが取る（取りこぼしはしない）。
+     */
+    _deferThumbsForManualUpdate() {
+        const now = Date.now();
+        for (const id of Array.from(this._thumbDueAt.keys())) {
+            this._thumbDueAt.set(id, now + this._thumbCycleMsFor(id));
+        }
+        this._scheduleThumbTick(this._thumbNextDelayMs());
+    }
+
     /** 目覚ましを張り直す。常に「clear してから set」なので同時に2本存在しない。 */
     _scheduleThumbTick(delayMs) {
         if (this._thumbLoopStopped || !this._thumbLoopRunning) return;
@@ -281,16 +291,8 @@ export class UpdateManager {
      * 対象が無ければ1周期後に様子を見に来る（暴走しない）。
      */
     _thumbNextDelayMs() {
-        const cycleMs = this._currentThumbCycleMs();
-        const now = Date.now();
-        let min = Infinity;
-        // 🔴 **取得中の番組を数に入れないこと。** 期限切れなのに選べない番組が残っていると
-        // 「0ms で起きる → 選べない → また 0ms」の無限ループになる（doc/09 R-1 で踏んだ形）。
-        for (const [id, t] of this._thumbDueAt) { if (this._thumbInFlight.has(id)) continue; if (t < min) min = t; }
-        if (!Number.isFinite(min)) return cycleMs;
-        const remain = min - now;
-        if (!(remain > 0)) return 0;          // 既に期限切れ＝すぐ処理する
-        return Math.min(remain, cycleMs);     // 異常に先の期限でも1周期以内には見に来る
+        // 🔴 取得中の番組を数に入れない（0ms 再起床の無限ループ・doc/09 R-1）。中身は kick.com と同じ1関数。
+        return thumbNextDelayMs(this._thumbDueAt, this._thumbInFlight, Date.now(), this._currentThumbCycleMs());
     }
 
     /**
@@ -328,13 +330,8 @@ export class UpdateManager {
 
             this._syncThumbDueAt(); // カードの増減を期限表へ反映
 
-            // 期限が来ているもののうち、いちばん古いものを1件選ぶ
-            const now = Date.now();
-            let target = null, oldest = Infinity;
-            for (const [id, due] of this._thumbDueAt) {
-                if (this._thumbInFlight.has(id)) continue; // 取得中の番組は選ばない
-                if (due <= now && due < oldest) { oldest = due; target = id; }
-            }
+            // 期限が来ているもののうち、いちばん古いものを1件選ぶ（取得中の番組は選ばない。kick.com と同じ1関数）
+            const target = pickDueThumb(this._thumbDueAt, this._thumbInFlight, Date.now());
             if (target === null) return;
 
             const container = document.getElementById('liveProgramContainer');
@@ -559,6 +556,8 @@ export class UpdateManager {
             return;
         }
         this.isPerformingManualUpdate = true;
+        // 全件を取り直すので、ループの期限を先へ送る（同じサムネを2回取らない・_deferThumbsForManualUpdate）。
+        this._deferThumbsForManualUpdate();
         // 自分が始めたセッションのIDを覚えておく。相乗り（＝別の更新が先に動いていた）なら null で、
         // その場合は finish しない。持ち主が最後まで施錠を保つ（doc/09 項目AG）。
         let sessionId = null;
@@ -682,16 +681,8 @@ export class UpdateManager {
     }
 
     _orderByBeginAtDesc(programs) {
-        const beginMs = (p) => {
-            const t = p && p.onAirTime && p.onAirTime.beginAt ? Date.parse(p.onAirTime.beginAt) : NaN;
-            return Number.isFinite(t) ? t : -Infinity; // 時刻不明は末尾へ
-        };
-        const lvNum = (p) => parseInt(String((p && p.id) || '').replace(/^lv/, ''), 10) || 0;
-        return [...programs].sort((a, b) => {
-            const d = beginMs(b) - beginMs(a);
-            if (d !== 0) return d;
-            return lvNum(b) - lvNum(a);
-        });
+        // 両ページ共通の1関数（doc/09 項目DJ-13・kick.com と同じ並び）
+        return orderByBeginAtDesc(programs);
     }
 
     /**
@@ -753,9 +744,11 @@ export class UpdateManager {
             //    次の周期で戻る＝点滅する。** kick.com ページ側は元から据え置きにしてあり、
             //    ここだけ逆だった（2026-08-07 に発見）。
             //    「取れなかった」は「居なかった」ではない（doc/09 項目BF-2 と同じ話）。
-            const kickPrograms = (kickResult && kickResult.ok && Array.isArray(kickResult.programs))
-                ? kickResult.programs
-                : (this._kickPrograms || []);
+            // 🔴 **ただし「権限なし（no-permission）」は失敗ではなく Kick 連携が OFF の状態。据え置かず空にする**
+            //    （2026-12-02・doc/09 項目DJ-1）。据え置くと、OFF にした直後にその場で消したカード
+            //    （optionsHandler の removeKickCards）が**次の周期で戻ってきて、リロードまで残る。**
+            //    判断は kickSource.js の kickProgramsForCycle 1つ（kick.com と同じ）。
+            const kickPrograms = kickProgramsForCycle(kickResult, this._kickPrograms);
 
             // 🔴 自分より後に始まった取得が既に描画を終えていたら、ここで降りる（doc/09 項目AP）。
             //
@@ -819,7 +812,11 @@ export class UpdateManager {
                 // 和集合を作ってから、終了したと**確認できた**番組を落とす。
                 // ⚠️ 順序を入れ替えないこと。先に落としても `_mergeSources` が notifybox 行を
                 //    足し直すので意味が無い。
-                merged = await this._dropEndedPrograms(this._mergeSources(notifyList, fetched), notifyList);
+                // 🔴 **フォローAPIだけ落ちた周期は、前回の一覧を土台にする**（kick.com と同じ・2026-12-02 のレビュー・doc/09 項目DF）。
+                //    notifybox だけで組むと、notifybox に載らない番組がその周期だけ消える。notifybox が0件なら**全部消えていた**
+                //    （放送中0件でカードを消すようにしたので、以前の「0件なら残す」に隠れていた形が表に出た）。
+                //    前回の一覧の番組は、notifybox に居なければ終了確認（詳細API）を通り、終わったと確かめられた番組だけ外れる。
+                merged = await this._dropEndedPrograms(this._mergeSources(notifyList, fetched || this._nicoPrograms || null), notifyList);
 
                 // 🔴 上の確認は詳細APIを叩くので、ここでもう一度世代を確かめる（項目AP と同じ理由）。
                 //    問い合わせている間に別の取得が着地して描画を終えていたら、古い結果で上書きしない。
@@ -846,11 +843,10 @@ export class UpdateManager {
             // Kick は localStorage に入れていないので、そこからは引けない。
             this._kickPrograms = kickPrograms;
 
-            // 空のときは既存DOMを維持（取得は成功していて放送中0件）
-            if (combined.length === 0) {
-                this.updateProgramCount(0);
-                return sessionId;
-            }
+            // 🔴 **放送中0件（取得は成功）の周期はカードを消す**（2026-12-02・利用者決定・doc/09 項目AN・DJ-9）。
+            //    以前は「一時的な空応答で全消ししない」ために残していたが、フォロー中の放送が全部終わった時に
+            //    **終わった番組が残り続け、自動移動がそこへ飛んだ**。取得の失敗は上で据え置いているので、
+            //    ここに来るのは「取れて、0件だった」時だけ。下の差分更新がそのまま全部を外す。
 
             // 新着順の基準（放送開始が新しい順）。data-api-index はこの並びの位置を表す。
             // Kick も `onAirTime.beginAt` を持つので、そのまま同じ土俵で並ぶ。

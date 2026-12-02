@@ -1,6 +1,7 @@
 import { elapsedTickMs, thumbnailTtlMs, thumbnailRetryBaseMs, thumbnailRetryMaxMs, thumbnailCrossfadeMs, watchPageBaseUrl, animIngestWaitMaxMs, defaultDwellMinutes, autoUpdateOffValue, fallbackUpdateIntervalSec } from '../config/constants.js'
 import { compareByActivePoint } from '../utils/programOrder.js'
 import { getWatchPoints, ownerKeyOf } from '../services/watchHistory.js'
+import { kickChannelSlugOf } from '../utils/kickChannel.js'
 import { formatElapsed } from '../ui/elapsedTime.js'
 import { estimateConcurrentViewers } from '../utils/momentum.js'
 
@@ -669,15 +670,9 @@ function countVisibleByTab(container, active) {
  *    どちらかが `''` なら**移動しない**こと。分からない時に動くと、
  *    一覧ページや VOD を見ているだけで勝手に飛ばされる。
  *
- * ⚠️ Kick は `kick.com/<slug>` がチャンネルページだが、同じ形の予約パスが多数ある。
- *    ここに無いものが増えても「チャンネル扱い」になるだけで、実害は
- *    「移動先の候補に入る」程度（カードのリンクは自前で作っているので混ざらない）。
+ * ⚠️ Kick は `kick.com/<slug>` がチャンネルページだが、同じ形のサイトのページが多数ある。
+ *    🔴 **判定は utils/kickChannel.js の1つ**（よく見る順の記録と共有・2026-12-02）。ここに一覧を書かないこと。
  */
-const KICK_RESERVED_PATHS = new Set([
-    'browse', 'following', 'categories', 'category', 'search', 'subscriptions',
-    'messages', 'dashboard', 'video', 'videos', 'clips', 'about', 'help',
-    'settings', 'transparency', 'community-guidelines', 'privacy-policy', 'terms-of-service',
-])
 
 export function watchTargetIdOf(url) {
     if (!url) return ''
@@ -689,11 +684,9 @@ export function watchTargetIdOf(url) {
         return m ? 'nico:' + m[1] : ''
     }
     if (/(^|\.)kick\.com$/.test(u.hostname)) {
-        const m = u.pathname.match(/^\/([A-Za-z0-9_-]+)\/?$/)
-        if (!m) return '' // /video/... や /slug/clips などはチャンネルページではない
-        const slug = m[1]
-        if (KICK_RESERVED_PATHS.has(slug.toLowerCase())) return ''
-        return 'kick:' + slug.toLowerCase()
+        // /video/... や /slug/clips などはチャンネルページではない（1階層だけ・サイトのページを除く）
+        const slug = kickChannelSlugOf(u)
+        return slug ? 'kick:' + slug : ''
     }
     return ''
 }

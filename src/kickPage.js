@@ -26,11 +26,11 @@ import './styles/kickPage.css'
 import { watchTargetIdOf, buildSidebarShell, startElapsedTicker, makeProgramElement, applyRankAttributes, applyProgramInfoToCard, syncServiceTabs, setKickNotice, setNicoNotice, NICO_NOTICE_NONE, NICO_NOTICE_AUTH, NICO_NOTICE_UNREACHABLE, setupServiceTabHandlers, updateThumbnailsFromStorage, setAnimThumbnailFeed, setThumbnailImageProxy, flipReorder, reapplyRankAttributes, releaseThumbnailBlobs, cardIdOf, setReloadButtonLoading, shouldOpenSidebarAtStart, autoUpdateIntervalMs } from './render/sidebar.js'
 import { setAnimatedThumbnailEnabled, teardownAnimatedThumbnails, ingestAnimatedThumbnailFrame, isAnimatedThumbnailEnabled } from './render/animatedThumbnail.js'
 import { sortPrograms } from './utils/sorting.js'
-import { orderComparator } from './utils/programOrder.js'
-import { fetchKickPrograms, isKickSessionLost, kickPageImageProxy } from './services/kickSource.js'
+import { orderComparator, orderByBeginAtDesc } from './utils/programOrder.js'
+import { fetchKickPrograms, isKickSessionLost, kickPageImageProxy, kickProgramsForCycle } from './services/kickSource.js'
 import { nudgeFixedOverlays, clearAllNudges } from './services/fixedOverlayNudge.js'
 import { applyGridColumnFix, clearAllGridFixes } from './services/gridColumnFix.js'
-import { mapApiProgramToInfo } from './services/followPageSource.js'
+import { mapApiProgramToInfo, fillMissingDetails } from './services/followPageSource.js'
 import { applyLiveStatistics } from './services/liveStatistics.js'
 import { EndedProgramFilter } from './services/endedPrograms.js'
 import { mergeProgramSources, seedNewProgramsToStorage, chaseLiveThumbIfYoung, needsLiveThumbChase } from './services/newPrograms.js'
@@ -42,12 +42,17 @@ import { AppState } from './core/AppState.js'
 import { AutoNextManager } from './managers/AutoNextManager.js'
 import { observeKickProgramEnd } from './services/kickStatus.js'
 import { consumeAutoNextHopMark, takeEndedByAutoNext } from './services/status.js'
-import { loadWatchHistory, recordWatch, currentOwnerKeyOnKickPage, startWatchHistorySync, isPageReload, startDwellPoints } from './services/watchHistory.js'
+import { loadWatchHistory, recordWatch, currentOwnerKeyOnKickPage, startWatchHistorySync, isPageReload, startDwellPoints, stopDwellPoints, pauseDwellPoints, resumeDwellPoints } from './services/watchHistory.js'
+import { thumbCycleMsFor, syncThumbDueTable, pickDueThumb, thumbNextDelayMs } from './services/thumbSchedule.js'
+import { checkExtensionAlive, onExtensionInvalidated } from './utils/extensionAlive.js'
 import { setProgramContainerWidth, setCardSize } from './ui/layout.js'
+import { clampSidebarWidth, maxSidebarWidth, draggedWidthToKeep } from './ui/sidebarWidth.js'
+import { attachLineDrag } from './ui/lineDrag.js'
+import { kickChannelSlugOf, kickChannelContextOf } from './utils/kickChannel.js'
 import { applySidebarPlacement, isOverlayPlacement, SIDEBAR_PLACEMENT_DEFAULT } from './ui/placement.js'
 import { applyShowViewerCount } from './ui/viewerCount.js'
 import { applyShowElapsedTime } from './ui/elapsedTime.js'
-import { sidebarMinWidth, kickContentGap, updateThumbnailInterval, kickThumbnailInterval, reorderFlipDurationMs, minLoadingDurationMs, kickEndCheckIntervalMs, kickRaidGraceMs, defaultCardSize, defaultShowViewerCount, defaultShowElapsedTime, endedByAutoNextValidMs } from './config/constants.js'
+import { kickContentGap, updateThumbnailInterval, reorderFlipDurationMs, minLoadingDurationMs, loadingSessionTimeoutMs, kickEndCheckIntervalMs, kickRaidGraceMs, defaultCardSize, defaultShowViewerCount, defaultShowElapsedTime, endedByAutoNextValidMs } from './config/constants.js'
 
 const SIDEBAR_ROOT_ID = 'niconamasidebar-kick-root'
 
@@ -83,6 +88,9 @@ let lastKickPrograms = []
 let lastNicoPrograms = []
 // 更新中か。定期・ボタン・開閉・設定変更の4経路から呼ばれるので多重実行を防ぐ。
 let isRefreshing = false
+// 更新の世代。🔴 **60秒で固まった更新を見捨てる**ため（ニコ生ページの LoadingManager と同じ・doc/09 項目DJ-11）。
+// 見捨てた更新が後から戻ってきても、世代が古ければ描画もスピナーの消灯もしない（ニコ生ページの項目AP と同じ考え方）。
+let refreshGen = 0
 // document へ張るリスナーはサイドバーを差し込み直しても残るので、1度だけにする。
 let escKeyWired = false
 // ポインタのボタンが押されている間 true。**小窓を掴んで動かしている最中に押さない**ため
@@ -98,6 +106,15 @@ let lastGridKey = ''
 //    幅は変わらないので走らず、カードが小さいままだった（サイドバー幅を動かすと直る＝これが証拠）。
 //    器そのものが入れ替わったかも見る。`querySelector` は最初の1件で止まるので軽い。
 let lastGridEl = null
+// 掴んでいる間の表示の幅。掴んでいない時は null（currentWidth は設定の幅を画面に収めて返す）。
+// 🔴 **掴んでいる間に設定の幅（options.sidebarWidth）を書き換えないこと**（2026-12-02 の4回目のレビュー）。
+//    以前は動かすたびに書き換えていて、クリックの手ぶれだけで狭い窓の表示幅が設定として残った。
+//    また、掴んでいる最中に他タブから届いた幅で表示が飛んだ（設定の幅は覚えるが、表示はこちらを優先する）。
+let dragWidth = null
+// 一度でも差し込んだか。差し込み直しでは「自動で開く」の規則を使わず、今の開閉のままにする。
+let sidebarInserted = false
+// 最後に列数を合わせた時の表示幅。画面の大きさで表示幅が変わった時だけ列数を合わせ直す（定期の突き合わせ）。
+let lastShownWidth = 0
 // 境界線を掴んでいる最中か。掴んだまま画面外で離された等の取りこぼしを
 // 定期の突き合わせが拾えるようにするために持つ。
 let isDraggingLine = false
@@ -111,8 +128,11 @@ let autoNextManager = null
 // このページが「自動移動で飛んできた先」か。飛んできたのでなければ、
 // **開いた時点で配信していなくても勝手に移動しない**（自分で開いたチャンネルを奪わない）。
 let arrivedByAutoNext = false
-// サムネ更新の tick 回数。Kick を混ぜる周期を数えるのに使う。
-let thumbTickCount = 0
+// 自動移動の監視を張った時のチャンネル（null = まだ一度も張っていない）。
+// 🔴 **SPA で別のチャンネルへ移ったら張り直す**（doc/09 項目DJ-4）。定期の突き合わせが見比べる。
+let autoNextSlug = null
+// 自動移動で飛んできた先のチャンネル。**SPA で離れたら空にする**（飛んできたのはそのチャンネルだけ）。
+let autoNextArrivalSlug = ''
 // おすすめ順: 直近で数えたチャンネル。Kick は SPA なのでページ読み込みが起きず、
 // 起動時の1回だけでは**別のチャンネルへ移っても数えられない**。突き合わせで拾う。
 // ⚠️ 二重に数えない仕組みは watchHistory 側（タブ単位）。ここは呼びすぎを避けるだけ。
@@ -122,13 +142,13 @@ let lastCountedOwnerKey = ''
 // 長いと打ち消された状態が見えてしまう。
 const RECONCILE_MS = 500
 
-/** 拡張が無効化された後もこのスクリプトは動き続ける。呼ぶ前に必ず確かめる。 */
+/**
+ * 拡張が無効化された後もこのスクリプトは動き続ける。呼ぶ前に必ず確かめる。
+ * 🔴 **死んでいたら、その場で後始末（stopOnInvalidated）を1回だけ走らせる**（ニコ生ページと同じ部品・doc/09 項目DJ-10）。
+ *    以前は見つけた場所のタイマーを止めるだけで、自動移動の監視が Kick の公開APIを叩き続けていた。
+ */
 function extensionAlive() {
-    try {
-        return typeof chrome !== 'undefined' && !!chrome.runtime && !!chrome.runtime.id
-    } catch (e) {
-        return false
-    }
+    return checkExtensionAlive()
 }
 
 function runtimeUrl(path) {
@@ -176,16 +196,27 @@ function insertSidebar() {
     applyWidth(options.sidebarWidth)
     // 「自動で開く」の解釈はニコ生ページと共有する。以前はここが `isOpenSidebar` 直読みで、
     // **設定を「ON（常に開く）」にしても効かなかった**（記憶と同じ動きになっていた）。
-    setOpen(shouldOpenSidebarAtStart(options), { save: false })
+    // 🔴 **差し込み直しは今の開閉のまま**（2026-12-02 の3回目のレビュー）。「自動で開く」の規則は起動時だけのもの。
+    //    以前は差し込み直すたびに起動時の規則で開閉し、利用者が開いたサイドバーが閉じる（またはその逆）ことがあった。
+    setOpen(sidebarInserted ? isOpen : shouldOpenSidebarAtStart(options), { save: false })
+    sidebarInserted = true
     wireControls(root)
     // 追加の許可の案内（doc/09 項目DE・DH）。**配線も判断も ui/permNotice.js の1つ**（ニコ生ページと同じ）。
     // 🔴 差し込み直すたびに呼ぶ。新しい器は hidden で生まれるので、読み直さないと案内が黙って消える。
     setupPermNotice()
+    // 🔴 差し込み直した時に更新が走っていたら、新しいボタンも更新中の見た目にする（2026-12-02 の4回目のレビュー）。
+    //    しないと、押せるのに何も起きないボタンになる（更新中は手動更新が素通りする）。
+    if (isRefreshing) setReloadButtonLoading(true)
 }
 
 /** いま適用されているサイドバー幅（px）。列数計算と body を寄せる量の両方がこれを使う。 */
 function currentWidth() {
-    return Math.max(sidebarMinWidth, Number(options.sidebarWidth) || defaultOptions.sidebarWidth)
+    // 掴んでいる間は手の位置の幅（設定の幅はまだ変えない・離した時に決める）
+    if (dragWidth !== null) return dragWidth
+    // 表示する幅＝設定の幅を今の画面に収めたもの（両ページ共通の上下限・doc/09 項目DJ-8）。以前は上限が無く、
+    // ニコ生ページで極端に広げた幅が届くとページ本体の幅が 0 以下になって中身が潰れた。
+    // 画面の大きさが変わっても、定期の突き合わせ（applyHostStyles）が毎回ここから計算し直す。
+    return clampSidebarWidth(Number(options.sidebarWidth) || defaultOptions.sidebarWidth, window.innerWidth, kickContentGap)
 }
 
 /** テーマ。ダークが既定で、ライトの時だけクラスを付ける（ニコ生側と同じ規約）。 */
@@ -195,7 +226,9 @@ function applyTheme(theme) {
 }
 
 function applyWidth(width) {
-    options.sidebarWidth = Math.max(sidebarMinWidth, Number(width) || defaultOptions.sidebarWidth)
+    // 🔴 **設定の幅は縮めずに覚える。** 上下限は表示する時（currentWidth）に掛ける（2026-12-02・利用者報告）。
+    //    以前はここで「その時の画面幅で収めた値」を設定として覚えており、画面幅が一時的に小さいと狭いまま残った。
+    options.sidebarWidth = Number(width) || defaultOptions.sidebarWidth
     applyHostStyles()
 }
 
@@ -359,6 +392,7 @@ function rerankInPlace() {
 
 function startReconciler() {
     stopReconciler()
+    if (!extensionAlive()) return // 無効化された後は張らない
     watchPointerForNudge()
     reconcileTimer = setInterval(() => {
         if (!extensionAlive()) return stopReconciler()
@@ -373,11 +407,35 @@ function startReconciler() {
         // 🔴 ここで `arrivedByAutoNext` を見ないこと。あれは**このページに来た時**の話で、
         //    ずっと true のまま残る。見てしまうと、飛んできた後に**自分で選んだ**チャンネルまで
         //    数えられなくなる。最初のチャンネルは起動時に処理済み（下で印を置いてある）。
+        // 🔴 **見続けた加点も今のチャンネルへ付け替える**（doc/09 項目DJ-15）。以前は起動時のチャンネルに付き続けた。
+        // 🔴 **チャンネルページ以外（同じチャンネルの動画・概要・クリップ、一覧など）では何もしない。**
+        //    そこで印を空にすると、戻ってきた時に同じチャンネルを数え直し、加点の上限まで戻る
+        //    （タブを行き来するだけで点が増える。2026-12-02 のレビュー）。
         const ownerKey = currentOwnerKeyOnKickPage()
         if (ownerKey && ownerKey !== lastCountedOwnerKey) {
             lastCountedOwnerKey = ownerKey
+            stopDwellPoints()
             recordWatch(ownerKey)
+            startDwellPoints(ownerKey)
+        } else if (!ownerKey) {
+            // 🔴 **チャンネルページを離れている間は、見続けた加点を止める**（2026-12-02 のレビュー）。
+            //    ニコ生ページは視聴ページを離れればページごと止まる。止めないと、一覧を見ている間も前のチャンネルが加点される。
+            pauseDwellPoints()
+        } else {
+            // 同じチャンネルに戻った。数え直さず、加点は続きから（1回の視聴の上限は通算）。
+            resumeDwellPoints(ownerKey)
         }
+
+        // 🔴 **自動移動の監視は今のチャンネルに張り直す**（doc/09 項目DJ-4）。
+        //    SPA で移ると、前のチャンネルで「配信中を見た」状態が残り、自分で開いた配信していない
+        //    チャンネルから連れ出していた。起動時にチャンネルページでなかった場合も、ここで初めて張られる。
+        // ⚠️ **同じチャンネルの中（動画・概要など）を動く間は張り直さない。** 張り直すと「配信中を見た」状態が消え、
+        //    戻ってきた時に目の前で終わっていても動かなくなる。寄っている間は見張りが '' を返して聞かない。
+        // 🔴 **チャンネルの外（一覧など）へ出たら張り直す**（2026-12-02 の3回目のレビュー）。張り直さないと、
+        //    出ている間に終わったチャンネルを自分で開き直しただけで、前の「配信中を見た」のまま連れ出された。
+        //    ニコ生ページは視聴ページを離れればページごと捨てるのと同じ。
+        const nowContext = kickChannelContextOf(location.href)
+        if (autoNextSlug !== null && nowContext !== autoNextSlug) startKickAutoNext()
 
 
         // SPA 対策も兼ねる。Kick は Next.js App Router なので、遷移で body 配下が
@@ -399,6 +457,13 @@ function startReconciler() {
         // 🔴 **開いている時だけ当て直す形にしないこと。** 閉じていてもハンドルのぶんは
         //    ページを寄せているので、打ち消されたまま戻らなくなる。
         applyHostStyles()
+
+        // 画面の大きさで表示する幅が変わった（設定の幅を収め直した）ら、サイドバーの列数も合わせる。
+        const shownWidth = currentWidth()
+        if (shownWidth !== lastShownWidth) {
+            lastShownWidth = shownWidth
+            if (document.getElementById('liveProgramContainer')) setProgramContainerWidth(null, shownWidth)
+        }
 
         // カードの列数を、ウィンドウ幅ではなく実際に使える幅で決め直す（doc/09 項目BZ・BZ-2）。
         // ⚠️ 走らせるのは「変わった時」だけ。毎周期やると CSS 規則の走査が走り続ける。
@@ -433,8 +498,11 @@ function stopReconciler() {
  *    **動くのは root 1枚**（中身とラインはその箱に貼り付いている）。
  *    2つを別々に動かすと、メインスレッドが詰まった時に分離する（kickPage.css の説明を参照）。
  * ⚠️ ページ本体の寄せだけはインラインで当てる。CSS に書くと Kick 側のインライン style に負ける。
+ * 🔴 **サムネまで取り直す手動更新は、利用者が開いた時だけ**（manual・既定は save と同じ）。
+ *    起動時と SPA での差し込み直し（insertSidebar・save:false）はリストだけ取る。差し込み直しのたびに
+ *    全サムネを取り直し、定期取得の位相も後ろへずらしていた（2026-12-02 のレビュー）。カードはその場で作られるので絵は新しい。
  */
-function setOpen(open, { save = true } = {}) {
+function setOpen(open, { save = true, manual = save } = {}) {
     isOpen = !!open
     const root = document.getElementById(SIDEBAR_ROOT_ID)
     if (root) root.classList.toggle('is-open', isOpen)
@@ -456,7 +524,10 @@ function setOpen(open, { save = true } = {}) {
             chrome.storage.local.set({ isOpenSidebar: isOpen })
         } catch (e) { /* 無効化済み */ }
     }
-    if (isOpen) refreshPrograms()
+    if (isOpen) {
+        if (manual) manualRefresh()
+        else refreshPrograms()
+    }
 }
 
 /**
@@ -469,67 +540,56 @@ function setOpen(open, { save = true } = {}) {
  * ⚠️ 張り先は root の中の `#sidebar_line`。差し込み直しでハンドルごと作り直されるので、
  *    リスナーも一緒に消える＝積み上がらない。
  *
- * 🔴 **mouse ではなく pointer イベント＋`setPointerCapture` を使うこと。**
- *    2026-08-07 まで `mousemove` / `mouseup` を documentElement に張っていた。
- *    **ウィンドウの外へポインタを出して離すと `mouseup` が来ない**ため、リスナーが
- *    張られたまま残り、以降はボタンを押していなくてもカーソルを動かすだけで幅が
- *    変わり続けた（`nns-kick-dragging` も付いたまま＝アニメが死んだまま）。
- *    capture を取れば枠外で離しても `pointerup` はこの要素に届き、OS にポインタを
- *    取り上げられた場合は `pointercancel` になる。どちらも `lostpointercapture` に集まる。
+ * 🔴 **掴み方（pointer capture・取れない時の受け方・終わりの3経路）はニコ生ページと共通の部品**（ui/lineDrag.js）。
+ *    ここに書き戻さないこと（2026-12-02 のレビュー。写しは片方だけ直る形でずれていく）。
  */
 function enableSidebarLineDrag(root) {
     const line = root.querySelector('#sidebar_line')
     if (!line) return
 
-    let startX = 0
     let startWidth = 0
-
-    const onMove = (e) => {
-        // サイドバーは画面左。右へ引くほど広くなる（ニコ生側と同じ式）。
-        // ⚠️ 上限を切る。kick.com は本体を `calc(100vw - 幅 - 余白)` で寄せているので、
-        //    画面幅を越えるとページ側の幅が 0 以下になって中身が潰れる。
-        //    ⚠️ 余白のぶんも引くこと。忘れるとページ側に残るのが 240px を切る。
-        const max = Math.max(sidebarMinWidth, (window.innerWidth || 0) - 240 - kickContentGap)
-        applyWidth(Math.min(max, startWidth + (e.clientX - startX)))
-        const container = document.getElementById('liveProgramContainer')
-        if (container) setProgramContainerWidth(null, currentWidth())
-    }
-
-    // ⚠️ 複数の経路（lostpointercapture / pointerup / pointercancel）から呼ばれる。
-    //    何度呼ばれても壊れないよう、最初の1回で全部畳む。
-    const endDrag = () => {
-        if (!isDraggingLine) return
-        isDraggingLine = false
-        document.documentElement.classList.remove('nns-kick-dragging')
-        line.removeEventListener('pointermove', onMove)
-        line.removeEventListener('lostpointercapture', endDrag)
-        document.documentElement.removeEventListener('pointerup', endDrag)
-        document.documentElement.removeEventListener('pointercancel', endDrag)
-        // 保存はニコ生ページと同じ経路。どちらで変えても両方に効く。
-        if (extensionAlive()) setSidebarWidth(currentWidth())
-    }
-
-    line.addEventListener('pointerdown', (e) => {
-        if (!isOpen) return
-        if (e.button !== 0) return // 左ボタン以外では掴まない
-        // ハンドルの中の開閉ボタンはドラッグ開始にしない（クリックを潰さないため）
-        if (e.target && (e.target.id === 'sidebar_button' || e.target.id === 'sidebar_arrow')) return
-        e.preventDefault()
-        e.stopPropagation()
-
-        startX = e.clientX
-        startWidth = currentWidth()
-        isDraggingLine = true
-        // 🔴 **掴んでいる間はアニメを切ること。** 開閉用の transition（.18s）が付いたままだと
-        //    幅がひと呼吸遅れて追従し、掴んでいる感触が無くなる。
-        document.documentElement.classList.add('nns-kick-dragging')
-
-        try { line.setPointerCapture(e.pointerId) } catch (err) { /* 取れなくても下の保険で終われる */ }
-        line.addEventListener('pointermove', onMove)
-        line.addEventListener('lostpointercapture', endDrag)
-        // capture が取れなかった場合の保険。取れていればこちらは届かず、endDrag が外す。
-        document.documentElement.addEventListener('pointerup', endDrag)
-        document.documentElement.addEventListener('pointercancel', endDrag)
+    let lastRaw = 0
+    attachLineDrag(line, {
+        canStart: () => isOpen,
+        onStart: () => {
+            startWidth = currentWidth()
+            dragWidth = startWidth
+            lastRaw = startWidth
+            isDraggingLine = true
+            // 🔴 **掴んでいる間はアニメを切ること。** 開閉用の transition（--nns-open-duration）が付いたままだと
+            //    幅がひと呼吸遅れて追従し、掴んでいる感触が無くなる。
+            document.documentElement.classList.add('nns-kick-dragging')
+        },
+        onMove: (dx) => {
+            // サイドバーは画面左。右へ引くほど広くなる（ニコ生側と同じ式）。
+            // ⚠️ 上限を切る。kick.com は本体を `calc(100vw - 幅 - 余白)` で寄せているので、
+            //    画面幅を越えるとページ側の幅が 0 以下になって中身が潰れる。
+            // 🔴 **表示の幅（dragWidth）だけ動かす。設定の幅はここで書き換えない**（離した時に決める・ニコ生ページと同じ）。
+            lastRaw = startWidth + dx
+            dragWidth = clampSidebarWidth(lastRaw, window.innerWidth, kickContentGap)
+            applyHostStyles()
+            const container = document.getElementById('liveProgramContainer')
+            if (container) setProgramContainerWidth(null, currentWidth())
+        },
+        onEnd: (moved) => {
+            isDraggingLine = false
+            document.documentElement.classList.remove('nns-kick-dragging')
+            const endWidth = dragWidth
+            dragWidth = null
+            // 設定の幅として残すかは共通の1関数で決める（動いていない・元へ戻した・上限に押し当てただけなら残さない）
+            const keep = moved ? draggedWidthToKeep({ startWidth, endWidth, rawEnd: lastRaw,
+                preferred: Number(options.sidebarWidth) || defaultOptions.sidebarWidth,
+                maxWidth: maxSidebarWidth(window.innerWidth, kickContentGap) }) : null
+            if (keep !== null) {
+                options.sidebarWidth = keep
+                // 保存はニコ生ページと同じ経路。どちらで変えても両方に効く。
+                if (extensionAlive()) setSidebarWidth(keep)
+            }
+            // 表示は設定の幅から収め直す（残さなかった時・掴んでいる間に他タブから届いた時も、ここで揃う）
+            applyHostStyles()
+            const container = document.getElementById('liveProgramContainer')
+            if (container) setProgramContainerWidth(null, currentWidth())
+        },
     })
 }
 
@@ -538,7 +598,7 @@ function wireControls(root) {
     if (toggle) toggle.addEventListener('click', () => setOpen(!isOpen))
 
     const reload = root.querySelector('#reload_programs')
-    if (reload) reload.addEventListener('click', () => refreshPrograms())
+    if (reload) reload.addEventListener('click', () => manualRefresh())
 
     enableSidebarLineDrag(root)
 
@@ -721,6 +781,10 @@ async function fetchNicoPrograms() {
             if (info) out.push(info)
         } catch (e) { /* 1件の不正データでリスト全体を落とさない */ }
     }
+    // 🔴 **フォローAPIで埋まらない穴（サムネ空・配信者名空）を詳細APIで埋める**（doc/09 項目DJ-12）。
+    //    ニコ生ページと同じ関数で、聞き方だけ SW 経由。以前は kick.com に無く、空のまま並んでいた。
+    // ⚠️ 追加の許可が無い利用者は聞けずに空のまま（従来どおり）。
+    await fillMissingDetails(out, fetchProgramDetailViaSw)
     return { ok: true, programs: out }
 }
 
@@ -742,37 +806,62 @@ function setApiError(show, reason) {
  *    重なるとスピナーの消灯が先に来た方に引きずられ、実行中なのにボタンが復活する。
  */
 async function refreshPrograms() {
-    if (!extensionAlive()) return stopTimer()
+    if (!extensionAlive()) return
     if (isRefreshing) return
 
     const container = document.getElementById('liveProgramContainer')
     if (!container) return
 
     isRefreshing = true
+    const gen = ++refreshGen
     const startedAt = Date.now()
     setReloadButtonLoading(true)
+    // 🔴 **60秒で見捨てる**（ニコ生ページの LoadingManager と同じ時間・doc/09 項目DJ-11）。
+    //    取得の fetch にタイムアウトは無い。返らないとスピナーが回り続け、以後この画面では更新が二度と走らない。
+    // 🔴 **見捨てたら、この関数も返ること**（2026-12-02 のレビュー）。返らないと、待っている手動更新が
+    //    「手動更新中」の印を立てたまま止まり、以後の新しいカードのサムネが1周期遅れる。取得と見捨てを競わせる。
+    let abandon = null
+    const abandoned = new Promise((resolve) => {
+        abandon = setTimeout(() => {
+            if (gen !== refreshGen) return resolve()
+            console.error('[kickPage] 更新が60秒で終わらないため打ち切りました')
+            refreshGen++ // 戻ってきても描かせない
+            setReloadButtonLoading(false)
+            isRefreshing = false
+            resolve()
+        }, loadingSessionTimeoutMs)
+    })
+    const inner = refreshProgramsInner(container, gen)
+    inner.catch(() => { /* 見捨てた後の失敗で未処理の拒否にしない（先に失敗した時は下の await が受ける） */ })
     try {
-        await refreshProgramsInner(container)
+        await Promise.race([inner, abandoned])
     } catch (e) {
         console.error('[kickPage] 更新に失敗しました:', e)
     } finally {
+        clearTimeout(abandon)
         // 取得が速くても最低 minLoadingDurationMs は回す（ニコ生ページと同じ）。
         // 一瞬で消えると「押しても何も起きなかった」ように見える。
         const remain = minLoadingDurationMs - (Date.now() - startedAt)
         if (remain > 0) await new Promise((r) => setTimeout(r, remain))
-        setReloadButtonLoading(false)
-        isRefreshing = false
+        // ⚠️ 見捨てられた後なら触らない。後から始まった更新のスピナーと印を消してしまう。
+        if (gen === refreshGen) {
+            setReloadButtonLoading(false)
+            isRefreshing = false
+        }
     }
 }
 
-async function refreshProgramsInner(container) {
+async function refreshProgramsInner(container, gen) {
     // notifybox は終了確認の材料（doc/09 項目DE）。**同じ Promise.all に並べる**（待ちを増やさない）。
     const [kickRes, nicoRes, notifyList] = await Promise.all([fetchKickPrograms(), fetchNicoPrograms(), fetchNotifyboxViaSw()])
+    // 見捨てられた（60秒を超えた）更新は描かない。後から始まった更新の結果を古い結果で巻き戻さない。
+    if (gen !== refreshGen) return
 
     // 🔴 **取れなかったサービスは「0件」にせず、前回の結果を据え置く。**
     //    片方だけ落ちた周期でそのサービスのカードが全消えし、次の周期で戻る＝点滅する。
     //    連携OFF（そもそも取りに行かない）と取得失敗を混同しないよう、ok で分ける。
-    const kickPrograms = kickRes.ok ? kickRes.programs : lastKickPrograms
+    // 「権限なし」は Kick 連携 OFF＝空にする（据え置かない）。判断はニコ生ページと同じ1関数（doc/09 項目DJ-1）。
+    const kickPrograms = kickProgramsForCycle(kickRes, lastKickPrograms)
     // 🔴 **自動移動でニコ生から飛んできた場合、離れた番組は終了している**（doc/09 項目CS）。
     //    フォローAPIはしばらくその番組を返し続けるので、外さないとカードが残る。
     //    ⚠️ ニコ生ページ側は `_isEndedByAutoNext` で同じことをしている。**片方だけにしないこと。**
@@ -799,6 +888,12 @@ async function refreshProgramsInner(container) {
     const nicoFresh = nicoBothFailed
         ? lastNicoPrograms
         : await nicoEndedFilter.apply(mergeProgramSources(notifyList, nicoBase, getProgramInfos), notifyList, isEndedByAutoNext)
+    if (gen !== refreshGen) return
+    // 🔴 **描く先はここで取り直す**（2026-12-02 の3回目のレビュー）。待っている間に SPA でサイドバーが差し込み直されると、
+    //    最初に受け取った器はもうページに無い。古い器に描くと、見えている新しい器が次の更新まで空のまま
+    //    （差し込み直しの取得は「更新中」で素通りするため）。
+    container = document.getElementById('liveProgramContainer')
+    if (!container) return
     const nicoPrograms = dropEndedByAutoNext(nicoFresh)
 
     // 両方ダメ＝未ログイン・権限なしの可能性。ニコ生ページと同じ場所に案内を出す。
@@ -831,12 +926,12 @@ async function refreshProgramsInner(container) {
 
     const combined = nicoPrograms.concat(kickPrograms)
 
-    // 新着順の基準。data-api-index はこの並びの位置を表す（比較器はニコ生側と共有）。
-    const ordered = combined.sort((a, b) => {
-        const ta = a.onAirTime && a.onAirTime.beginAt ? Date.parse(a.onAirTime.beginAt) : 0
-        const tb = b.onAirTime && b.onAirTime.beginAt ? Date.parse(b.onAirTime.beginAt) : 0
-        return tb - ta
-    })
+    // 🔴 **放送中0件（取得は成功）の周期はカードを消す**（ニコ生ページと同じ・2026-12-02 利用者決定・doc/09 項目AN・DJ-9）。
+    //    残すと終わった番組が並び続け、自動移動がそこへ飛ぶ。取得の失敗は上で据え置いている。
+
+    // 新着順の基準。data-api-index はこの並びの位置を表す。
+    // 🔴 並べ方はニコ生ページと同じ1関数（同時刻は lv 番号の降順・時刻不明は末尾・doc/09 項目DJ-13）。
+    const ordered = orderByBeginAtDesc(combined)
 
     // 🔴 **毎周期 `replaceChildren` しないこと。**
     //    以前はここで無条件に全カードを入れ替えていた。要素自体は再利用しているので画像は
@@ -858,22 +953,28 @@ async function refreshProgramsInner(container) {
         //    **ニコ生の番組だけ毎周期「新規」扱いになり、カードが作り直される**。
         //    2026-08-04 まで実際にそうなっており、35枚中23枚（＝ニコ生の全件）が
         //    毎周期作り直されてリストがチラついていた。cardIdOf が唯一の定義。
-        const id = cardIdOf(data)
-        const el = existingMap.get(id)
-        if (el) {
-            // その場更新。**DOM は動かさない。**
-            applyRankAttributes(el, data)
-            applyProgramInfoToCard(el, data)
-            el.setAttribute('data-api-index', String(apiIndex))
-            orderedIds.push(id)
-        } else {
-            const created = makeProgramElement(data, runtimeUrl('images/loading.gif'))
-            if (!created) return
-            applyRankAttributes(created, data)
-            created.setAttribute('data-api-index', String(apiIndex))
-            newElements.set(id, created)
-            orderedIds.push(id)
-            structuralChange = true
+        // 🔴 **1番組の失敗でその周期の描画全体を止めない**（ニコ生ページと同じ・doc/09 項目DJ-14）。
+        //    不正データを踏んでもサイドバー全体が古いまま固まらないようにする。
+        try {
+            const id = cardIdOf(data)
+            const el = existingMap.get(id)
+            if (el) {
+                // その場更新。**DOM は動かさない。**
+                applyRankAttributes(el, data)
+                applyProgramInfoToCard(el, data)
+                el.setAttribute('data-api-index', String(apiIndex))
+                orderedIds.push(id)
+            } else {
+                const created = makeProgramElement(data, runtimeUrl('images/loading.gif'))
+                if (!created) return
+                applyRankAttributes(created, data)
+                created.setAttribute('data-api-index', String(apiIndex))
+                newElements.set(id, created)
+                orderedIds.push(id)
+                structuralChange = true
+            }
+        } catch (e) {
+            console.error('[kickPage] カードの生成に失敗しました（この番組だけ飛ばす）:', e)
         }
     })
 
@@ -941,86 +1042,236 @@ async function refreshProgramsInner(container) {
     const newNicoIds = []
     for (const [id, el] of newElements) if (el.getAttribute('data-service') !== 'kick') newNicoIds.push(id)
     if (newNicoIds.length) chaseNewNicoThumbs(newNicoIds, getProgramInfos() || [])
+
+    // 新しく立ったカードにサムネの期限を配り、目覚ましを張り直す（ニコ生ページの _refreshThumbSchedule と同じ・2026-12-02 のレビュー）。
+    // ⚠️ 次の起床まで待たせると、新しいカードの最初の定期更新が最大1周期遅れる。
+    if (thumbLoopRunning) {
+        syncThumbDue()
+        scheduleThumbTick(thumbNextDelayMs(thumbDueAt, thumbInFlight, Date.now(), nicoThumbCycleMs()))
+    }
 }
 
+/**
+ * リストの定期取得を（張り直して）始める。呼んだ時点から1周期後が次の取得になる。
+ * ⚠️ サムネのループは別（startThumbLoop）。**この設定（自動更新）とは無関係に回す。**
+ */
 function startTimer() {
-    stopTimer()
+    stopListTimer()
+    if (!extensionAlive()) return // 無効化された後は張らない（起動の await の間に無効化されると、後始末の後にここへ来る）
 
     // 🔴 **OFF はタイマーを張らない。** 判定はニコ生ページと共有（`autoUpdateIntervalMs`）。
     //    ここで `Number(...) || 120` と書くと、`Number('off')` = NaN が 120 に落ちて
     //    **OFF にしたのに 120秒で回り続ける**。無言で効かない設定になる。
-    // ⚠️ 止めるのはリスト更新だけ。**サムネのタイマーは下でそのまま張る**（OFF でも回す）。
+    // ⚠️ 止めるのはリスト更新だけ。**サムネのループは止めない**（OFF でも回す）。
     const listMs = autoUpdateIntervalMs(options)
     if (listMs !== null) {
         updateTimer = setInterval(() => {
-            if (!extensionAlive()) return stopTimer()
+            if (!extensionAlive()) return stopListTimer() // 後始末が先に走った後に張られた場合も自分で止まる
             if (isOpen) refreshPrograms()
         }, Math.max(30000, listMs))
     }
-
-    // 🔴 **ニコ生のライブサムネはリスト更新では差し替わらない。**
-    //    ニコ生は「同じURLで中身が変わる」形式なので、`applyProgramInfoToCard` は
-    //    ライブサムネを表示中のカードに触らない設計になっている（doc/09 項目BB）。
-    //    差し替えは `updateThumbnailsFromStorage` の仕事で、**これを呼ばないと
-    //    初回に描いた絵のまま固まる**。Kick 側だけ専用経路で更新されるので、
-    //    呼び忘れると「Kickは動くのにニコ生だけ止まる」という形で出る。
-    //
-    //    ⚠️ ニコ生ページ側は番組ごとに位相をずらす自己連鎖サイクルを持つが、ここでは持たない。
-    //       Kick ページの主役は Kick 側で、ニコ生は一覧として見えていれば十分なため、
-    //       全件を一定間隔で回すだけの簡素な形にしてある。
-    // 🔴 **`updateThumbnailInterval` は「秒」。ミリ秒ではない。**
-    //    UpdateManager 側も `* 1000` して使っている。そのまま setInterval に渡すと
-    //    **20ミリ秒間隔**になり、カードの枚数ぶん毎フレーム再取得が走る
-    //    （2026-08-04 に実際にやった。コンソールがCORSエラーで埋まり、
-    //     20msごとに画像を差し替えるのでクロスフェードも見えなくなる）。
-    const thumbMs = Math.max(5000, (Number(updateThumbnailInterval) || 20) * 1000)
-    thumbTimer = setInterval(() => {
-        if (!extensionAlive()) return stopThumbTimer()
-        if (!isOpen || document.hidden) return
-        const container = document.getElementById('liveProgramContainer')
-        if (!container) return
-
-        const stored = getProgramInfos() || []
-        // 🔴 **Kick を「データから外す」ことで間引かないこと。**
-        //    `updateThumbnailsFromStorage` は対象データが見つからないカードに対して
-        //    `syncStaticThumb()` を呼ぶ。外すと Kick カードが毎20秒ごとに素のURLへ戻され、
-        //    `thumbLive='0'` が立って**動くサムネのコマ表示まで打ち消される**
-        //    （2026-08-04 に実際にこの形で作ってしまった）。
-        //
-        //    間引くなら `onlyIds`。こちらは `syncStaticThumb` より手前で弾かれる。
-        //    Kick は絵が約60秒でしか変わらない（実測平均57秒）ので、その周期でだけ対象に入れる。
-        const infos = lastKickPrograms.length ? stored.concat(lastKickPrograms) : stored
-        if (!infos.length) return
-
-        thumbTickCount++
-        const everyN = Math.max(1, Math.round((kickThumbnailInterval * 1000) / thumbMs))
-        const includeKick = thumbTickCount % everyN === 0
-
-        const onlyIds = new Set()
-        for (const el of container.children) {
-            if (!el || !el.id) continue
-            if (el.getAttribute('data-service') === 'kick' && !includeKick) continue
-            onlyIds.add(el.id)
-        }
-        if (onlyIds.size) updateThumbnailsFromStorage(infos, { onlyIds })
-        // 若くてライブサムネが空のニコ生の番組を追撃する（doc/09 項目AZ・DF・ニコ生ページと同じ関数）。
-        const nicoIds = []
-        for (const el of container.children) {
-            if (el && el.id && el.getAttribute('data-service') !== 'kick') nicoIds.push(el.id)
-        }
-        chaseNewNicoThumbs(nicoIds, stored)
-    }, thumbMs)
 }
 
+/**
+ * 手動更新（更新ボタン・開いた時）。リストを取り直し、**サムネも全件その場で取り直す**
+ * （ニコ生ページの performManualUpdate と同じ・doc/09 項目DJ-5）。
+ * 🔴 以前はリストだけで、サムネは次の周期まで変わらなかった。
+ * ⚠️ 定期取得の位相も「今から1周期後」に置き直す（ニコ生ページの resetSidebarSchedule と同じ）。
+ */
+async function manualRefresh() {
+    if (!extensionAlive()) return // 無効化された後は何もしない（画像の取り直しもしない・4回目のレビュー）
+    // 🔴 **重ねない**（2026-12-02 の4回目のレビュー）。先の手動更新が全件を取り直すので、後から来た分は要らない。
+    //    重ねると、後の分が先に終わって「手動更新中」の印を下ろし、先の分の新しいカードと全件をもう1回取っていた。
+    //    ニコ生ページの isPerformingManualUpdate と同じ。
+    if (manualRefreshing) return
+    manualRefreshing = true
+    // 全件を取り直すので、ループの期限を**始める時に1回だけ**先へ送る（ニコ生ページの _deferThumbsForManualUpdate と同じ）。
+    // ⚠️ 手動更新の間ずっと送り続けないこと。取得が遅い（最大60秒）と、その間サムネが1枚も更新されなくなる。
+    deferThumbsForManualRefresh()
+    try {
+        await refreshPrograms()
+        // この更新で増えたカードは手動更新中として期限を先へ置かれている（syncThumbDue）。下でまとめて取る。
+        syncThumbDue()
+        refreshAllThumbsNow()
+    } catch (e) {
+        console.error('[kickPage] 手動更新に失敗しました:', e)
+    } finally {
+        manualRefreshing = false
+    }
+    // ⚠️ 待っている間に連携が切られた（teardown）・拡張が無効化された時は張り直さない。張ると空回りのタイマーが残る。
+    if (isActive && extensionAlive()) startTimer()
+}
+
+/**
+ * 手動更新を始める時に、今の期限を全部「今＋周期」へ送る（この後の全件の取り直しが済ませるので、二重に取らない）。
+ * ⚠️ 取得中の番組は、取り終えた時点で期限が置き直されるので触らなくてよい。
+ */
+function deferThumbsForManualRefresh() {
+    const now = Date.now()
+    for (const id of Array.from(thumbDueAt.keys())) {
+        thumbDueAt.set(id, now + thumbCycleMsFor(document.getElementById(id), nicoThumbCycleMs()))
+    }
+    scheduleThumbTick(thumbNextDelayMs(thumbDueAt, thumbInFlight, Date.now(), nicoThumbCycleMs()))
+}
+
+/** 全カードのサムネをその場で取り直す。背景タブでは rAF が止まって1枚も反映できないので何もしない。 */
+function refreshAllThumbsNow() {
+    if (!isOpen || document.hidden) return
+    if (!extensionAlive()) return
+    const stored = getProgramInfos() || []
+    const infos = lastKickPrograms.length ? stored.concat(lastKickPrograms) : stored
+    if (!infos.length) return
+    updateThumbnailsFromStorage(infos, { force: true })
+}
+
+// === サムネの定期更新（番組ごと・doc/09 項目DJ-6）===
+// ニコ生ページと同じ形: 番組ごとに「次に更新してよい時刻」を持ち、**その番組の取得が終わった時点＋周期**で
+// 置き直す。期限の配り方・選び方・寝る時間は両ページ共通の関数（services/thumbSchedule.js）。
+// 🔴 以前はここだけ 20秒ごとに全件まとめて更新しており、全カードが一斉に切り替わっていた。
+// ⚠️ タイマーは常に高々1本（clear してから set）。
+const thumbDueAt = new Map()
+const thumbInFlight = new Set()
+let thumbLoopRunning = false
+// 手動更新の最中か。その間に増えたカードは手動更新がまとめて取るので、期限を先へ置く（ニコ生ページと同じ）。
+let manualRefreshing = false
+
+/**
+ * ニコ生のサムネ周期（ms）。Kick のカードは thumbCycleMsFor が60秒にする。
+ * 🔴 **`updateThumbnailInterval` は「秒」。ミリ秒ではない。** そのまま使うと 20ミリ秒間隔になり、
+ *    毎フレーム再取得が走る（2026-08-04 に実際にやった）。
+ */
+function nicoThumbCycleMs() {
+    return Math.max(5000, (Number(updateThumbnailInterval) || 20) * 1000)
+}
+
+/** 今のカードと期限表を突き合わせる。表が空（読み込み直後）と手動更新中は、新しいカードの期限を先へ置く。 */
+function syncThumbDue() {
+    const container = document.getElementById('liveProgramContainer')
+    if (!container) return null
+    const now = Date.now()
+    syncThumbDueTable(thumbDueAt, container.children, {
+        now,
+        deferNew: thumbDueAt.size === 0 || manualRefreshing,
+        cycleMsFor: (el) => thumbCycleMsFor(el, nicoThumbCycleMs()),
+    })
+    // ⚠️ 手動更新の時に既にある期限を先へ送るのは deferThumbsForManualRefresh（始める時の1回だけ）。
+    //    ここで毎回送ると、手動更新の取得が遅い間ずっとループが止まる（2026-12-02 の4回目のレビュー）。
+    return container
+}
+
+function startThumbLoop() {
+    stopThumbTimer()
+    if (!extensionAlive()) return // 無効化された後は張らない
+    thumbLoopRunning = true
+    scheduleThumbTick(nicoThumbCycleMs())
+}
+
+function scheduleThumbTick(delayMs) {
+    if (!thumbLoopRunning) return
+    if (thumbTimer !== null) clearTimeout(thumbTimer)
+    thumbTimer = setTimeout(thumbTick, Math.max(0, delayMs))
+}
+
+/**
+ * ループの1回ぶん。期限が来ている番組を**1件だけ**処理する（ニコ生ページの `_thumbTick` と同じ形）。
+ * ⚠️ 完了を待たずに次へ進む。待つと一周が「番組数×1件の時間」になり、番組が増えるほど遅れる（doc/09 項目BD）。
+ */
+function thumbTick() {
+    thumbTimer = null
+    if (!thumbLoopRunning) return
+    if (!extensionAlive()) return // 後始末がループを止める。**張り直さない**
+    // 🔴 素通りした回は1周期空ける。閉じている間・背景の間も期限は過去のまま残るので、
+    //    「いちばん早い期限まで」で張ると 0ms 再起床の無限ループになる（ニコ生ページで実測 2秒で180回）。
+    let idled = false
+    try {
+        if (!isOpen || document.hidden) { idled = true; return }
+        const container = syncThumbDue()
+        if (!container) { idled = true; return }
+        const target = pickDueThumb(thumbDueAt, thumbInFlight, Date.now())
+        if (target === null) return
+        const card = document.getElementById(target)
+        if (!card || !container.contains(card)) { thumbDueAt.delete(target); return }
+        thumbInFlight.add(target)
+        updateOneThumbAndWait(card).then(() => {
+            thumbInFlight.delete(target)
+            // 「完了した時点」から次の期限を数え直す＝作業時間ぶん自然にずれる。
+            if (thumbDueAt.has(target)) {
+                thumbDueAt.set(target, Date.now() + thumbCycleMsFor(document.getElementById(target), nicoThumbCycleMs()))
+            }
+            scheduleThumbTick(thumbNextDelayMs(thumbDueAt, thumbInFlight, Date.now(), nicoThumbCycleMs()))
+        })
+    } catch (e) {
+        console.error('[kickPage] サムネ更新に失敗しました:', e)
+    } finally {
+        scheduleThumbTick(idled ? nicoThumbCycleMs() : thumbNextDelayMs(thumbDueAt, thumbInFlight, Date.now(), nicoThumbCycleMs()))
+    }
+}
+
+/**
+ * カード1枚のサムネを更新し、画像の読み込みが落ち着くまで待つ。固まっても2周期で必ず前へ進む。決して reject しない。
+ *
+ * 🔴 **ニコ生のライブサムネはリスト更新では差し替わらない**（同じURLで中身が変わる形式・doc/09 項目BB）。
+ *    差し替えは `updateThumbnailsFromStorage` の仕事で、これを呼ばないと初回の絵のまま固まる。
+ * 🔴 **Kick を「データから外す」ことで間引かないこと。** データが見つからないカードは素の URL へ戻され
+ *    （`syncStaticThumb`）、動くサムネのコマ表示まで打ち消される（2026-08-04 に踏んだ）。1枚に絞るのは `onlyIds`。
+ */
+function updateOneThumbAndWait(card) {
+    return new Promise((resolve) => {
+        let done = false
+        let guard = null
+        const finish = () => {
+            if (done) return
+            done = true
+            clearTimeout(guard)
+            pendingThumbFinishes.delete(finish)
+            resolve()
+        }
+        pendingThumbFinishes.add(finish)
+        guard = setTimeout(finish, nicoThumbCycleMs() * 2)
+        ;(async () => {
+            let stored = getProgramInfos() || []
+            // 若くてライブサムネが空のニコ生の番組は、**詳細APIで取ってから**更新する
+            // （ニコ生ページの _thumbTick と同じ順番・doc/09 項目AZ・DF）。取れた時だけ読み直す（追撃が storage に書くため）。
+            if (card.getAttribute('data-service') !== 'kick' && await chaseOneNicoThumb(card.id, stored)) stored = getProgramInfos() || []
+            if (done) return
+            const infos = lastKickPrograms.length ? stored.concat(lastKickPrograms) : stored
+            updateThumbnailsFromStorage(infos, { onlyIds: new Set([card.id]), onSettled: finish })
+        })().catch(() => finish())
+    })
+}
+
+// 待っている1枚ぶんを終わらせる関数。ループを止める時にまとめて終わらせる（ニコ生ページの _pendingGuards と同じ）。
+// 終わらせないと、止めた後もカードを抱えたまま最大2周期待ち続ける。
+const pendingThumbFinishes = new Set()
+
+/**
+ * 1番組ぶんのライブサムネ追撃（サムネのループ用）。候補の判定は部品（needsLiveThumbChase）、追撃は共通の関数。
+ * ⚠️ 全番組の Map は作らない。1枚ごとに呼ばれるので、その番組だけ探す（2026-12-02 のレビュー）。
+ * @param {string} id カードの id（lv を外した数字）
+ * @param {Array<object>} stored storage の programInfo（呼ぶ側が既に読んだもの）
+ * @returns {Promise<boolean>} 追撃して取れたら true
+ */
+async function chaseOneNicoThumb(id, stored) {
+    if (chasingThumbIds.has(id)) return false
+    const info = stored.find((p) => p && p.id === `lv${id}`)
+    if (!needsLiveThumbChase(info, Date.now())) return false
+    chasingThumbIds.add(id)
+    try {
+        return !!(await chaseLiveThumbIfYoung(id, fetchProgramDetailViaSw))
+    } catch (e) {
+        return false
+    } finally {
+        chasingThumbIds.delete(id)
+    }
+}
 
 /**
  * 今いる kick.com のチャンネル名。チャンネルページでなければ `''`。
- * 判定は両ページ共有の `watchTargetIdOf`（`kick:slug` を返す）に任せる。
- * ⚠️ ここで自前に正規表現を書かないこと。予約パス（/browse, /video/... 等）の一覧が2つになる。
+ * 判定は共通の1関数（utils/kickChannel.js・自動移動と視聴記録で共有）。
+ * ⚠️ ここで自前に正規表現を書かないこと。サイトのページ（/browse 等）の一覧が2つになる。
  */
 function currentKickSlug() {
-    const id = watchTargetIdOf(location.href)
-    return id.startsWith('kick:') ? id.slice('kick:'.length) : ''
+    return kickChannelSlugOf(location.href)
 }
 
 /**
@@ -1035,8 +1286,17 @@ function currentKickSlug() {
  */
 function startKickAutoNext() {
     stopKickAutoNext()
+    // 🔴 **張った時に居たチャンネルを覚える**（OFF でも・チャンネルの外でも）。定期の突き合わせが
+    //    これと今いるチャンネル（その動画・概要のページも含む）を見比べ、変わったら張り直す（doc/09 項目DJ-4）。
+    const slug = kickChannelContextOf(location.href)
+    autoNextSlug = slug
+    // 飛んできたのは最初のチャンネルだけ。チャンネルの外や別のチャンネルへ移ったら、戻ってきても「飛んできた先」ではない。
+    // ⚠️ 同じチャンネルの動画・概要などでは外さない（いるチャンネルは同じ）。
+    if (slug !== autoNextArrivalSlug) autoNextArrivalSlug = ''
     if (options.autoNextProgram !== 'on') return
-    if (!currentKickSlug()) return // チャンネルページでなければ何もしない
+    if (!slug) return // チャンネルの外なら何もしない
+    // 8: 拡張が無効化された後は張らない（後始末は1回しか走らないので、その後に張ると誰も止めない）
+    if (!extensionAlive()) return
 
     if (!appState) appState = new AppState()
     if (!autoNextManager) autoNextManager = new AutoNextManager(appState)
@@ -1044,10 +1304,13 @@ function startKickAutoNext() {
     autoNextManager.startWatcher(
         // 終了を検知した最初の1回だけリストを取り直す（2回目以降は今あるカードから選ぶ）。
         () => refreshPrograms(),
-        (onEnded) => observeKickProgramEnd(currentKickSlug, onEnded, {
+        // ⚠️ 見張るのは**張った時のチャンネルだけ**。移った後は '' を返して聞かない（張り直しまでの隙間に
+        //    前のチャンネルの「配信中を見た」状態のまま次のチャンネルを判定しないため）。
+        // ⚠️ 拡張が無効化されたら聞かない（念のため。後始末が止めるが、止まる前の隙間でも聞かない）。
+        (onEnded) => observeKickProgramEnd(() => (extensionAlive() && currentKickSlug() === slug ? slug : ''), onEnded, {
             intervalMs: kickEndCheckIntervalMs,
             graceMs: kickRaidGraceMs,
-            arrivedByAutoNext,
+            arrivedByAutoNext: arrivedByAutoNext && slug === autoNextArrivalSlug,
         }),
     )
 }
@@ -1056,15 +1319,37 @@ function stopKickAutoNext() {
     if (autoNextManager) autoNextManager.stopWatcher()
 }
 
+/** リストの定期取得とサムネのループを両方止める。 */
 function stopTimer() {
-    if (updateTimer) clearInterval(updateTimer)
-    updateTimer = null
+    stopListTimer()
     stopThumbTimer()
 }
 
+function stopListTimer() {
+    if (updateTimer) clearInterval(updateTimer)
+    updateTimer = null
+}
+
 function stopThumbTimer() {
-    if (thumbTimer) clearInterval(thumbTimer)
+    thumbLoopRunning = false
+    if (thumbTimer !== null) clearTimeout(thumbTimer)
     thumbTimer = null
+    thumbDueAt.clear()
+    thumbInFlight.clear()
+    for (const finish of [...pendingThumbFinishes]) finish()
+}
+
+/**
+ * 拡張が無効化された時の後始末（ニコ生ページの cleanup と同じ範囲・doc/09 項目DJ-10）。
+ * 定期取得・サムネ・突き合わせ・自動移動の監視とモーダル・動くサムネ・見続けた加点を止める。
+ * ⚠️ サイドバーの表示は残す（ニコ生ページも残す）。ここで chrome.* を触らないこと（もう使えない）。
+ */
+function stopOnInvalidated() {
+    stopTimer()
+    stopReconciler()
+    stopKickAutoNext()
+    stopDwellPoints()
+    try { teardownAnimatedThumbnails() } catch (e) { /* 未初期化なら何もしない */ }
 }
 
 /**
@@ -1078,6 +1363,7 @@ function teardown() {
     stopTimer()
     stopReconciler()
     stopKickAutoNext()
+    stopDwellPoints() // 連携を切った後まで見た時間を数えない
     // 動くサムネが抱えている blob URL とホバーのリスナーを手放す。
     try { teardownAnimatedThumbnails() } catch (e) { /* 未初期化なら何もしない */ }
     setThumbnailImageProxy(null)
@@ -1101,6 +1387,8 @@ function teardown() {
 
 async function init() {
     if (!extensionAlive()) return
+    // 無効化を見つけた最初の1回で全部止める。**ループを起こす前に**登録すること（ニコ生ページと同じ）。
+    onExtensionInvalidated(stopOnInvalidated)
     options = await getOptionsFromStorage(defaultOptions)
     // 🔴 insertSidebar より前に入れること。後だと初回だけ既定（中）の列数で並ぶ。
     setCardSize(options.cardSize)
@@ -1137,7 +1425,12 @@ async function init() {
     // 🔴 **突き合わせを始める前に、今のチャンネルへ印を置くこと（同期で）。**
     //    あちらは「印と違うチャンネルなら数える」なので、印が空のまま回ると
     //    **自動移動で飛んできた先を数えてしまう**。await を挟むと間に合わない。
-    lastCountedOwnerKey = currentOwnerKeyOnKickPage()
+    // ⚠️ 起動時の記録は**開いた時のチャンネル**で数える（下の firstOwnerKey）。下の await の間に SPA で移ると、
+    //    lastCountedOwnerKey は突き合わせが移った先へ書き換えて、そちらで数える。書き換わった値で数えると二重になる。
+    const firstOwnerKey = currentOwnerKeyOnKickPage()
+    lastCountedOwnerKey = firstOwnerKey
+    // 自動移動で飛んできた先かどうかは、**今のチャンネル**についての話（SPA で離れたら外す・doc/09 項目DJ-4）。
+    autoNextArrivalSlug = kickChannelContextOf(location.href)
 
     // 🔴 **取得を始める前に受け取ること。** ニコ生から自動移動で飛んできた場合、離れた番組は
     //    終了している（doc/09 項目CS）。startTimer の最初の取得より後だと、いちばん効いてほしい
@@ -1147,6 +1440,7 @@ async function init() {
 
     startReconciler()
     startTimer()
+    startThumbLoop()
     // 経過時間の書き換え（doc/09 項目CX）。取得はしない・DOM の文字列だけ。
     startElapsedTicker()
 
@@ -1164,9 +1458,9 @@ async function init() {
     await loadWatchHistory()
     // 別のタブで視聴した分をこのタブへも反映する（反映後に並べ直す）。
     startWatchHistorySync(() => rerankInPlace())
-    if (!arrivedByAutoNext && !isPageReload()) await recordWatch(lastCountedOwnerKey)
+    if (!arrivedByAutoNext && !isPageReload()) await recordWatch(firstOwnerKey)
     // 見続けている間の加点（上限あり・裏タブでは加点しない）。
-    startDwellPoints(lastCountedOwnerKey)
+    if (extensionAlive()) startDwellPoints(lastCountedOwnerKey) // 無効化された後は始めない
 
     try {
         chrome.runtime.onMessage.addListener((msg) => {
@@ -1177,6 +1471,9 @@ async function init() {
 
     try {
         chrome.storage.onChanged.addListener((changes) => {
+            // 🔴 **連携を切った後（teardown）は何も当てない**（2026-12-02 の3回目のレビュー）。以前は自動移動を ON にすると
+            //    撤収したページで監視が始まり、幅の変更で消した変数を書き戻していた。
+            if (!isActive) return
             if (changes.sidebarTheme) {
                 options.sidebarTheme = changes.sidebarTheme.newValue
                 applyTheme(options.sidebarTheme)

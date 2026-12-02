@@ -18,7 +18,7 @@
 
       2026-08-07 まで `#sidebar` は `transform`、`#sidebar_line` は `left` で動かしていた。
       `transform` はコンポジタで進み、`left` はレイアウトを伴うのでメインスレッドでしか進まない。
-      開閉の 180ms のあいだにメインスレッドが詰まると、**中身だけ先に滑ってラインが取り残される**
+      開閉のアニメ（当時 180ms）のあいだにメインスレッドが詰まると、**中身だけ先に滑ってラインが取り残される**
       （利用者の実機で発生。「サイドバーの中身と境目ラインが分離する」）。
       詰まる要因はこの開閉自身が作っている（`body` の margin/width アニメで全ページ再レイアウト＋
       直後に走る `refreshPrograms` のカード組み立て）ので、稀にしか見えないが構造的に必ず起こりうる。
@@ -34,13 +34,51 @@
     height: 100vh;
     z-index: 2147483000; /* Kick のモーダルより上。最大値は避ける（他拡張との喧嘩を減らす） */
     transform: translateX(-100%);
-    transition: transform .18s ease;
+    /* 長さはニコ生ページと共通（main.css の --nns-open-duration・doc/09 項目DJ-16） */
+    transition: transform var(--nns-open-duration) ease;
     /* 🔴 閉じている時、ラインは root の箱の**外**（右隣＝画面 x=0）に居る。切ってはいけない。 */
     overflow: visible;
 }
 
 #niconamasidebar-kick-root.is-open {
     transform: translateX(0);
+}
+
+/* 🔴 kick.com の土台の CSS（Tailwind v4 の preflight）をサイドバーの中で打ち消す（doc/09 項目DI・2026-12-02）。
+   サイドバーの CSS は書体・行の高さ・box-sizing などを**自分では決めておらず**、置かれたページの値を受け継ぐ。
+   ニコ生ページ（body の先頭に置く）ではブラウザの既定値を受け継ぐが、kick.com では Tailwind の土台
+   （書体・line-height・`*{box-sizing:border-box}`・ボタン/画像/入力欄の初期化など）を受けていた。
+   実測（両サイトの本物のページに同じマークアップを置き、計算後スタイルを全要素で比較）: 202要素で約700件の違い
+   （書体・行の高さ・設定パネルの部品の幅・入力欄の余白・画像の vertical-align・リンクの下線など）。
+   この2つの指定で **0件** になった。
+   ⚠️ **`:where()` で包むこと（詳細度 0）。** こちらが明示している指定（クラスや id）には必ず負ける。
+      Kick の土台はカスケードレイヤーの中にあり、レイヤー外の指定は詳細度に関係なくそれに勝つので、詳細度 0 で足りる。
+   ⚠️ 箱そのものは「ニコ生ページで body から受け継ぐ値」＝ブラウザの既定値に戻す。`all: revert` にすると
+      継承する値（書体など）が Kick の `<html>` から受け継がれてしまうので、箱だけは継承する値を個別に既定へ戻す。
+   🔴 **自動移動のモーダル（#auto_next_modal）も対象にすること**（2026-12-02 のレビュー）。モーダルは body 直下＝
+      この箱の**外**に作られるので、以前は Kick の土台をそのまま受け、ニコ生ページと81か所違っていた
+      （書体・行の高さ・box-sizing・枠線。scripts/compare-sidebar-styles.mjs で実測）。 */
+:where(#niconamasidebar-kick-root, #auto_next_modal) {
+    font: initial;
+    color: initial;
+    letter-spacing: normal;
+    word-spacing: normal;
+    text-transform: none;
+    text-align: start;
+    -webkit-font-smoothing: auto;
+    font-feature-settings: normal;
+    font-variation-settings: normal;
+    text-rendering: auto;
+    tab-size: 8;
+}
+:where(#niconamasidebar-kick-root, #auto_next_modal) :where(*, *::before, *::after) {
+    all: revert;
+}
+/* モーダルの外枠そのものも Kick の土台（`*{box-sizing:border-box;border:0 solid}`）を受ける。継承しない値なので個別に戻す。
+   ⚠️ サイドバーの箱は幅を変数で決めていて枠線も無いので、こちらは要らない（比べる対象も中の #sidebar から）。 */
+:where(#auto_next_modal) {
+    box-sizing: content-box;
+    border: 0 none;
 }
 
 /* 中身は root いっぱい。 */
@@ -110,12 +148,12 @@ html.nns-kick-dragging {
     user-select: none;
 }
 
-/* 開閉に合わせてページ側もなめらかに寄る。サイドバーのスライド（.18s）と同じ長さにして、
-   2つが別々に動いて見えないようにしている。
+/* 開閉に合わせてページ側もなめらかに寄る。サイドバーのスライドと同じ長さ（--nns-open-duration）にして、
+   2つが別々に動いて見えないようにしている。🔴 片方だけ変えないこと。
    ⚠️ margin/width のアニメーションは毎フレーム再レイアウトを起こす。開閉の一瞬だけなので
       許容しているが、重くなるようなら真っ先に外す候補。 */
 body {
-    transition: margin-left .18s ease, width .18s ease;
+    transition: margin-left var(--nns-open-duration) ease, width var(--nns-open-duration) ease;
 }
 
 /* 🔴 **ビューポート単位の読み替え。ページを寄せるだけでは足りない。**
@@ -221,12 +259,11 @@ html.nns-kick-active:not(.nns-overlay) [class~="fixed"][class*="left-[50%]"] {
 /* 上の読み替えを**サイドバー自身には適用しない**。
    サイドバーは html 直下なので `html.nns-kick-active` の子孫ではあるが、
    万一クラス名が衝突した時に幅を奪われないよう明示的に戻す。
-   ⚠️ 上の読み替えは `!important` なので、打ち消す側も `!important` でないと勝てない。 */
-html.nns-kick-active #niconamasidebar-kick-root,
-html.nns-kick-active #niconamasidebar-kick-root * {
-    max-width: none;
-}
-
+   ⚠️ 上の読み替えは `!important` なので、打ち消す側も `!important` でないと勝てない。
+   🔴 **中の全要素（`#niconamasidebar-kick-root *`）へ `max-width: none` を書かないこと**（2026-12-02・doc/09 項目DI）。
+      以前は書いてあり、詳細度が高いので**こちらが付けた最大幅（吹き出しの 260px など）まで消していた**
+      （利用者報告「吹き出しの幅がニコ生側と違う」の原因）。しかも `!important` が無いので、読み替えに対する保険にもなっていなかった。
+      読み替えが狙うのは Kick 独自のクラス名（`max-w-xvw`）だけで、サイドバーの要素は持たない。守るのは箱と #sidebar だけで足りる。 */
 html.nns-kick-active #niconamasidebar-kick-root {
     width: var(--nns-kick-width) !important;
     max-width: none !important;
@@ -235,4 +272,13 @@ html.nns-kick-active #niconamasidebar-kick-root {
 html.nns-kick-active #niconamasidebar-kick-root #sidebar {
     width: 100% !important;
     max-width: none !important;
+}
+
+/* 自動移動のモーダルは**サイドバーより上**（2026-12-02・doc/09 項目DJ-17）。
+   ニコ生ページと同じく、サイドバーごと暗くして、カウントダウン中はサイドバーを触れなくする。
+   以前は main.css の 10001 のままで、サイドバー（2147483000）の下に潜っていた。
+   値はニコ生ページの「重ねる」時（main.css）と同じ。
+   ⚠️ 固定要素を押す処理（fixedOverlayNudge）からも外してある。押すとサイドバーの右へずれる。 */
+html.nns-kick-active #auto_next_modal {
+    z-index: 2147483002;
 }
