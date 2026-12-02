@@ -102,6 +102,23 @@
 
 ---
 
+## services/thumbLoop.js ★（サムネ更新の常設ループ・両ページで1つ）
+
+**ニコ生ページ（UpdateManager）と kick.com（kickPage.js の `thumbHost`）が同じループを使う**（2026-12-02・doc/09 項目DJ「サムネのループを1つにまとめた」）。
+以前は kick.com が UpdateManager のループを手で写して持っていて、写しの側だけで不具合が出た。
+
+| エクスポート | 説明 |
+|-------------|------|
+| `initThumbLoopState(host)` | ループの状態（`_thumbDueAt`・`_thumbInFlight`・`_pendingGuards`・タイマーと印）を持ち主に用意する |
+| `installThumbLoop(target)` | ループのメソッド（`startThumbnailLoop`・`_thumbTick` など。名前は UpdateManager にあった時のまま）を持ち主へ入れる。**同じ名前が既にあれば止める**（黙って上書きしない） |
+| `thumbLoopMethods` | メソッドの本体。持ち主は「口」を用意する: `_isSidebarOpen`・`_isBackgroundTab`・`_currentThumbCycleMs`・`_thumbIsAlive`・`_thumbIsManualUpdating`・`_thumbContainer`・`_fetchLiveThumbIfPendingYoung`・`_thumbUpdateOne` |
+
+- `_resyncThumbSchedule()` … 期限表の更新＋目覚まし。**止めたループは張り直さない**（kick.com が一覧を描いた直後に使う）。`_refreshThumbSchedule()` はこれに「止めたループの張り直し」を足したもの（ニコ生ページで開いた時・描いた直後）。
+- `_updateOneThumbnailAndWait(id)` … **追撃（詳細API）も見張り（2周期）の中で待つ**。見張りが切れた・止めた後は更新しない。例外でも見張りをその場で終える。
+- 期限の計算（配る・選ぶ・寝る時間・周期）は `services/thumbSchedule.js`（時刻の計算だけ）。
+
+---
+
 ## services/followPageSource.js ★
 
 番組**詳細を一括取得**するデータソース。旧「1番組=詳細API×N＋レート制限キュー」を、フォロー中ページが
@@ -179,7 +196,8 @@ watch ページ上の「**番組終了ガイド**」を検知して自動移動�
 - リスト: notifybox（`fetchLivePrograms`）とフォローAPIの**和集合**（`_mergeSources`）。notifybox は新着検知が速く、フォローAPIは詳細・並び順・100件超を担う
 - 並び順: `_orderByBeginAtDesc` が **`beginAt` 降順**で決める（`data-api-index` はその位置）
 - 詳細（視聴者数/コメント/ライブサムネURL/配信者/会員限定/開始時刻）: フォロー中ページのフロントJSON API **1回**（`_refreshDetailsViaScrape`）で全番組ぶんを storage へ一括 upsert
-- サムネ画像の再取得: **常設ループ1本**（`startThumbnailLoop`→`_thumbTick`）＋番組ごとの期限表（`_thumbDueAt`）が、各カードの `<img>` を保存済みURL＋キャッシュバスターで更新
+- サムネ画像の再取得: **常設ループ1本**（`startThumbnailLoop`→`_thumbTick`）＋番組ごとの期限表（`_thumbDueAt`）が、各カードの `<img>` を保存済みURL＋キャッシュバスターで更新。
+  **ループの実体は `services/thumbLoop.js`**（kick.com と共通）。UpdateManager は持ち主として「口」（`_thumbIsAlive`・`_thumbIsManualUpdating`・`_thumbContainer`・`_thumbUpdateOne` など）を持ち、`installThumbLoop(UpdateManager.prototype)` でメソッドを入れる。下の表のメソッドは名前が UpdateManager の上に残っている
 
 詳細はリストと**同時**（`updateSidebar` 内で `Promise.all` 並列）に storage へ載るため、カード生成時点で人気度（active-point）が確定している。よって旧「詳細が揃うまで新着順で待つ」整列確定機構（settling 等）は**不要**になり撤去された。
 
@@ -187,7 +205,7 @@ watch ページ上の「**番組終了ガイド**」を検知して自動移動�
 |---------|------|
 | `startThumbnailLoop()` | サムネ更新の**常設ループ**を開始（setup から1回だけ）。以後**作り直さない**ので孤児化・二重化が構造上起こらない。冪等（`_thumbLoopRunning` で判定。`_thumbLoopTimer` は tick 実行中 null になるため使わない） |
 | `destroyThumbnailLoop()` | 常設ループを止める（`cleanup` ＝ページ離脱時のみ）。**「閉じたら止める」には使わない**（閉じている間は `_thumbTick` が素通りする）。`_refreshThumbSchedule` から再武装できる |
-| `_syncThumbDueAt()`（内部） | 現在のカードと期限表 `_thumbDueAt` を突き合わせ、新規カードに初回期限を配り、消えたカードの期限を捨てる。**初回位相を周期内へ均等配置**する（同時起動だとドリフトが原理的に成立しないため）。⚠️ **この関数はタイマーを張らない**（tick から呼ばれるので張ると二重実行になる） |
+| `_syncThumbDueAt()`（内部） | 現在のカードと期限表 `_thumbDueAt` を突き合わせ、新規カードに初回期限を配り、消えたカードの期限を捨てる。初回は**均等配置しない**（2026-08-01 の利用者判断）。読み込み直後・手動更新中は「今＋周期」、途中で増えたカードは「今すぐ」。⚠️ **この関数はタイマーを張らない**（tick から呼ばれるので張ると二重実行になる） |
 | `_refreshThumbSchedule()`（内部） | `_syncThumbDueAt()` ＋ 目覚ましの張り直し。ループの**外**からの呼び出し用（`updateSidebar` 末尾・サイドバーを開いた時） |
 | `_thumbTick()`（内部） | ループ1回ぶん。`isOpen` → **背景タブ** → 期限の来た最古の1件、の順で判定。空＆若い番組なら詳細API追撃（`_fetchLiveThumbIfPendingYoung`）→ `<img>` を1件更新して読み込み完了を待つ（`_updateOneThumbnailAndWait`）→ **完了してから** `now + 20秒` へ期限を置き直す＝周期20秒＋作業時間で自然ドリフト。`finally` で必ず次を張る。⚠️ 素通りした周は基準間隔ぶん待つこと（期限が過去のままだと0ms再帰で**2秒間に180回**回る。項目AE） |
 | `_updateOneThumbnailAndWait(id)`（内部） | その番組の `<img>` を1件更新し、画像の読み込み（全プリロード）が settle するまで待つ Promise。`updateThumbnailsFromStorage` の `onSettled` で検知。画像がハングしても基準間隔の2倍で安全にタイムアウトして前進 |

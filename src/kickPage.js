@@ -43,7 +43,7 @@ import { AutoNextManager } from './managers/AutoNextManager.js'
 import { observeKickProgramEnd } from './services/kickStatus.js'
 import { consumeAutoNextHopMark, takeEndedByAutoNext } from './services/status.js'
 import { loadWatchHistory, recordWatch, currentOwnerKeyOnKickPage, startWatchHistorySync, isPageReload, startDwellPoints, stopDwellPoints, pauseDwellPoints, resumeDwellPoints } from './services/watchHistory.js'
-import { thumbCycleMsFor, syncThumbDueTable, pickDueThumb, thumbNextDelayMs } from './services/thumbSchedule.js'
+import { initThumbLoopState, installThumbLoop } from './services/thumbLoop.js'
 import { checkExtensionAlive, onExtensionInvalidated } from './utils/extensionAlive.js'
 import { setProgramContainerWidth, setCardSize } from './ui/layout.js'
 import { clampSidebarWidth, maxSidebarWidth, draggedWidthToKeep } from './ui/sidebarWidth.js'
@@ -79,7 +79,6 @@ const defaultOptions = {
 
 let options = { ...defaultOptions }
 let updateTimer = null
-let thumbTimer = null
 let reconcileTimer = null
 let isOpen = false
 // 直近に取得した Kick の番組。サムネ更新ループへ渡すために持つ（storage には入れていない）。
@@ -1045,10 +1044,9 @@ async function refreshProgramsInner(container, gen) {
 
     // 新しく立ったカードにサムネの期限を配り、目覚ましを張り直す（ニコ生ページの _refreshThumbSchedule と同じ・2026-12-02 のレビュー）。
     // ⚠️ 次の起床まで待たせると、新しいカードの最初の定期更新が最大1周期遅れる。
-    if (thumbLoopRunning) {
-        syncThumbDue()
-        scheduleThumbTick(thumbNextDelayMs(thumbDueAt, thumbInFlight, Date.now(), nicoThumbCycleMs()))
-    }
+    // ⚠️ _refreshThumbSchedule（止めたループを張り直す）は使わない。撤収・無効化の後に張り直さないため。
+    //    _resyncThumbSchedule は、ループが止まっていれば何もしない。
+    thumbHost._resyncThumbSchedule()
 }
 
 /**
@@ -1085,13 +1083,13 @@ async function manualRefresh() {
     //    ニコ生ページの isPerformingManualUpdate と同じ。
     if (manualRefreshing) return
     manualRefreshing = true
-    // 全件を取り直すので、ループの期限を**始める時に1回だけ**先へ送る（ニコ生ページの _deferThumbsForManualUpdate と同じ）。
+    // 全件を取り直すので、ループの期限を**始める時に1回だけ**先へ送る（共通のループ・ニコ生ページと同じ）。
     // ⚠️ 手動更新の間ずっと送り続けないこと。取得が遅い（最大60秒）と、その間サムネが1枚も更新されなくなる。
-    deferThumbsForManualRefresh()
+    thumbHost._deferThumbsForManualUpdate()
     try {
         await refreshPrograms()
-        // この更新で増えたカードは手動更新中として期限を先へ置かれている（syncThumbDue）。下でまとめて取る。
-        syncThumbDue()
+        // この更新で増えたカードは手動更新中として期限を先へ置かれる（共通のループの _syncThumbDueAt）。下でまとめて取る。
+        thumbHost._syncThumbDueAt()
         refreshAllThumbsNow()
     } catch (e) {
         console.error('[kickPage] 手動更新に失敗しました:', e)
@@ -1100,18 +1098,6 @@ async function manualRefresh() {
     }
     // ⚠️ 待っている間に連携が切られた（teardown）・拡張が無効化された時は張り直さない。張ると空回りのタイマーが残る。
     if (isActive && extensionAlive()) startTimer()
-}
-
-/**
- * 手動更新を始める時に、今の期限を全部「今＋周期」へ送る（この後の全件の取り直しが済ませるので、二重に取らない）。
- * ⚠️ 取得中の番組は、取り終えた時点で期限が置き直されるので触らなくてよい。
- */
-function deferThumbsForManualRefresh() {
-    const now = Date.now()
-    for (const id of Array.from(thumbDueAt.keys())) {
-        thumbDueAt.set(id, now + thumbCycleMsFor(document.getElementById(id), nicoThumbCycleMs()))
-    }
-    scheduleThumbTick(thumbNextDelayMs(thumbDueAt, thumbInFlight, Date.now(), nicoThumbCycleMs()))
 }
 
 /** 全カードのサムネをその場で取り直す。背景タブでは rAF が止まって1枚も反映できないので何もしない。 */
@@ -1124,14 +1110,11 @@ function refreshAllThumbsNow() {
     updateThumbnailsFromStorage(infos, { force: true })
 }
 
-// === サムネの定期更新（番組ごと・doc/09 項目DJ-6）===
-// ニコ生ページと同じ形: 番組ごとに「次に更新してよい時刻」を持ち、**その番組の取得が終わった時点＋周期**で
-// 置き直す。期限の配り方・選び方・寝る時間は両ページ共通の関数（services/thumbSchedule.js）。
-// 🔴 以前はここだけ 20秒ごとに全件まとめて更新しており、全カードが一斉に切り替わっていた。
-// ⚠️ タイマーは常に高々1本（clear してから set）。
-const thumbDueAt = new Map()
-const thumbInFlight = new Set()
-let thumbLoopRunning = false
+// === サムネの定期更新（番組ごと）。**ニコ生ページと同じ1つのループ**（services/thumbLoop.js・2026-12-02）===
+// 番組ごとに「次に更新してよい時刻」を持ち、その番組の取得が終わった時点＋周期で置き直す（一斉に切り替わらない・doc/09 項目DJ-6）。
+// 🔴 **ここにループの判断を書かないこと。** 以前は UpdateManager のループを手で写して持っており、写しの側だけで
+//    不具合が出た（手動更新が重なると全件を2回取る・手動更新の間ずっとサムネが止まる）。ここで渡すのは「口」だけ。
+
 // 手動更新の最中か。その間に増えたカードは手動更新がまとめて取るので、期限を先へ置く（ニコ生ページと同じ）。
 let manualRefreshing = false
 
@@ -1144,105 +1127,48 @@ function nicoThumbCycleMs() {
     return Math.max(5000, (Number(updateThumbnailInterval) || 20) * 1000)
 }
 
-/** 今のカードと期限表を突き合わせる。表が空（読み込み直後）と手動更新中は、新しいカードの期限を先へ置く。 */
-function syncThumbDue() {
-    const container = document.getElementById('liveProgramContainer')
-    if (!container) return null
-    const now = Date.now()
-    syncThumbDueTable(thumbDueAt, container.children, {
-        now,
-        deferNew: thumbDueAt.size === 0 || manualRefreshing,
-        cycleMsFor: (el) => thumbCycleMsFor(el, nicoThumbCycleMs()),
-    })
-    // ⚠️ 手動更新の時に既にある期限を先へ送るのは deferThumbsForManualRefresh（始める時の1回だけ）。
-    //    ここで毎回送ると、手動更新の取得が遅い間ずっとループが止まる（2026-12-02 の4回目のレビュー）。
-    return container
-}
-
-function startThumbLoop() {
-    stopThumbTimer()
-    if (!extensionAlive()) return // 無効化された後は張らない
-    thumbLoopRunning = true
-    scheduleThumbTick(nicoThumbCycleMs())
-}
-
-function scheduleThumbTick(delayMs) {
-    if (!thumbLoopRunning) return
-    if (thumbTimer !== null) clearTimeout(thumbTimer)
-    thumbTimer = setTimeout(thumbTick, Math.max(0, delayMs))
-}
-
 /**
- * ループの1回ぶん。期限が来ている番組を**1件だけ**処理する（ニコ生ページの `_thumbTick` と同じ形）。
- * ⚠️ 完了を待たずに次へ進む。待つと一周が「番組数×1件の時間」になり、番組が増えるほど遅れる（doc/09 項目BD）。
- */
-function thumbTick() {
-    thumbTimer = null
-    if (!thumbLoopRunning) return
-    if (!extensionAlive()) return // 後始末がループを止める。**張り直さない**
-    // 🔴 素通りした回は1周期空ける。閉じている間・背景の間も期限は過去のまま残るので、
-    //    「いちばん早い期限まで」で張ると 0ms 再起床の無限ループになる（ニコ生ページで実測 2秒で180回）。
-    let idled = false
-    try {
-        if (!isOpen || document.hidden) { idled = true; return }
-        const container = syncThumbDue()
-        if (!container) { idled = true; return }
-        const target = pickDueThumb(thumbDueAt, thumbInFlight, Date.now())
-        if (target === null) return
-        const card = document.getElementById(target)
-        if (!card || !container.contains(card)) { thumbDueAt.delete(target); return }
-        thumbInFlight.add(target)
-        updateOneThumbAndWait(card).then(() => {
-            thumbInFlight.delete(target)
-            // 「完了した時点」から次の期限を数え直す＝作業時間ぶん自然にずれる。
-            if (thumbDueAt.has(target)) {
-                thumbDueAt.set(target, Date.now() + thumbCycleMsFor(document.getElementById(target), nicoThumbCycleMs()))
-            }
-            scheduleThumbTick(thumbNextDelayMs(thumbDueAt, thumbInFlight, Date.now(), nicoThumbCycleMs()))
-        })
-    } catch (e) {
-        console.error('[kickPage] サムネ更新に失敗しました:', e)
-    } finally {
-        scheduleThumbTick(idled ? nicoThumbCycleMs() : thumbNextDelayMs(thumbDueAt, thumbInFlight, Date.now(), nicoThumbCycleMs()))
-    }
-}
-
-/**
- * カード1枚のサムネを更新し、画像の読み込みが落ち着くまで待つ。固まっても2周期で必ず前へ進む。決して reject しない。
+ * サムネのループの持ち主（kick.com の口）。ループのメソッドと状態は共通の部品から入れる（下の2行）。
  *
  * 🔴 **ニコ生のライブサムネはリスト更新では差し替わらない**（同じURLで中身が変わる形式・doc/09 項目BB）。
  *    差し替えは `updateThumbnailsFromStorage` の仕事で、これを呼ばないと初回の絵のまま固まる。
  * 🔴 **Kick を「データから外す」ことで間引かないこと。** データが見つからないカードは素の URL へ戻され
  *    （`syncStaticThumb`）、動くサムネのコマ表示まで打ち消される（2026-08-04 に踏んだ）。1枚に絞るのは `onlyIds`。
+ *    渡すデータには Kick を必ず足す（storage に入っていない）。
+ * ⚠️ 1枚を更新する前に、若くてライブサムネが空のニコ生の番組を詳細APIで追撃する（ニコ生ページと同じ順番・doc/09 項目AZ・DF）。
  */
-function updateOneThumbAndWait(card) {
-    return new Promise((resolve) => {
-        let done = false
-        let guard = null
-        const finish = () => {
-            if (done) return
-            done = true
-            clearTimeout(guard)
-            pendingThumbFinishes.delete(finish)
-            resolve()
-        }
-        pendingThumbFinishes.add(finish)
-        guard = setTimeout(finish, nicoThumbCycleMs() * 2)
-        ;(async () => {
-            let stored = getProgramInfos() || []
-            // 若くてライブサムネが空のニコ生の番組は、**詳細APIで取ってから**更新する
-            // （ニコ生ページの _thumbTick と同じ順番・doc/09 項目AZ・DF）。取れた時だけ読み直す（追撃が storage に書くため）。
-            if (card.getAttribute('data-service') !== 'kick' && await chaseOneNicoThumb(card.id, stored)) stored = getProgramInfos() || []
-            if (done) return
-            const infos = lastKickPrograms.length ? stored.concat(lastKickPrograms) : stored
-            updateThumbnailsFromStorage(infos, { onlyIds: new Set([card.id]), onSettled: finish })
-        })().catch(() => finish())
-    })
+const thumbHost = {
+    _isSidebarOpen: () => isOpen,
+    _isBackgroundTab: () => !!document.hidden,
+    _currentThumbCycleMs: () => nicoThumbCycleMs(),
+    _thumbIsAlive: () => extensionAlive(),
+    _thumbIsManualUpdating: () => manualRefreshing,
+    _thumbContainer: () => document.getElementById('liveProgramContainer'),
+    _fetchLiveThumbIfPendingYoung: async (id) => {
+        const card = document.getElementById(id)
+        if (!card || card.getAttribute('data-service') === 'kick') return
+        const stored = getProgramInfos() || []
+        // 追撃しなかった（取れなかった）時は、この読み込みを1枚の更新でも使う（保存データを1枚につき2回読まない）。
+        // 取れた時は追撃が storage に書いたので、更新の側で読み直す。
+        if (await chaseOneNicoThumb(id, stored)) storedForThumb.delete(id)
+        else storedForThumb.set(id, stored)
+    },
+    _thumbUpdateOne: (id, onSettled) => {
+        const stored = storedForThumb.get(id) || getProgramInfos() || []
+        storedForThumb.delete(id)
+        const infos = lastKickPrograms.length ? stored.concat(lastKickPrograms) : stored
+        updateThumbnailsFromStorage(infos, { onlyIds: new Set([id]), onSettled })
+    },
 }
+// 追撃の前に読んだ保存データを、同じ1枚の更新へ渡す受け渡し（id → programInfos）。1枚ごとに使ったら消す。
+const storedForThumb = new Map()
+initThumbLoopState(thumbHost)
+installThumbLoop(thumbHost)
 
-// 待っている1枚ぶんを終わらせる関数。ループを止める時にまとめて終わらせる（ニコ生ページの _pendingGuards と同じ）。
-// 終わらせないと、止めた後もカードを抱えたまま最大2周期待ち続ける。
-const pendingThumbFinishes = new Set()
+function startThumbLoop() {
+    if (!extensionAlive()) return // 無効化された後は張らない（起動の await の間に無効化されると、後始末の後にここへ来る）
+    thumbHost.startThumbnailLoop()
+}
 
 /**
  * 1番組ぶんのライブサムネ追撃（サムネのループ用）。候補の判定は部品（needsLiveThumbChase）、追撃は共通の関数。
@@ -1331,12 +1257,8 @@ function stopListTimer() {
 }
 
 function stopThumbTimer() {
-    thumbLoopRunning = false
-    if (thumbTimer !== null) clearTimeout(thumbTimer)
-    thumbTimer = null
-    thumbDueAt.clear()
-    thumbInFlight.clear()
-    for (const finish of [...pendingThumbFinishes]) finish()
+    // 期限表を捨て、待っている1枚ぶんも終わらせる（共通のループ）
+    thumbHost.destroyThumbnailLoop()
 }
 
 /**

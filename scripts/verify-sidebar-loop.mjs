@@ -332,7 +332,9 @@ async function d6Static() {
         hasVis ? '⚠ 可視判定が混入している。裏タブでリスト取得が止まる＝仕様変更' : '可視判定なし')
 
     // サムネ側にだけ document.hidden があること（取り違えて消していないかの裏返し）
-    const thumbHasHidden = /_isBackgroundTab/.test(um.slice(um.indexOf('async _thumbTick'), um.indexOf('async _thumbTick') + 3000))
+    // 2026-12-02: サムネのループは services/thumbLoop.js の1つ（kick.com と共通）へ移した。そちらを見る。
+    const loopD6 = readFileSync(new URL('../src/services/thumbLoop.js', import.meta.url), 'utf8')
+    const thumbHasHidden = /_isBackgroundTab/.test(loopD6.slice(loopD6.indexOf('async _thumbTick'), loopD6.indexOf('_updateOneThumbnailAndWait(id) {')))
     check('D6 サムネ側の document.hidden は残っている（消し違えていない）', thumbHasHidden)
 
     // visibilitychange リスナーが src 全体で0件であること
@@ -3225,7 +3227,8 @@ async function r7() {
     // --- 破棄が片道になっていないか（再武装の入口があるか） ---
     const um = rd('managers/UpdateManager.js')
     const resetFn = um.slice(um.indexOf('resetSidebarSchedule() {'), um.indexOf('resetSidebarSchedule() {') + 600)
-    const refreshFn = um.slice(um.indexOf('_refreshThumbSchedule() {'), um.indexOf('_refreshThumbSchedule() {') + 600)
+    const loopR7 = rd('services/thumbLoop.js') // サムネのループは共通の部品へ移した（2026-12-02）
+    const refreshFn = loopR7.slice(loopR7.indexOf('_refreshThumbSchedule() {'), loopR7.indexOf('_deferThumbsForManualUpdate() {'))
     check('R-7 サイドバーループに再武装の入口がある', /_sidebarLoopStopped/.test(resetFn))
     check('R-7 サムネループにも再武装の入口がある', /_thumbLoopStopped/.test(refreshFn))
 
@@ -3381,7 +3384,10 @@ async function r5() {
 
     // --- 表のとおりか ---
     const sidebarTick = body('async _sidebarTick()', 'async _thumbTick()')
-    const thumbTick = body('async _thumbTick()', '_fetchLiveThumbIfPendingYoung(id)')
+    // 2026-12-02: サムネのループは services/thumbLoop.js の1つ（kick.com と共通）へ移した。tick はそちらを見る。
+    const loopR5 = readFileSync(new URL('../src/services/thumbLoop.js', import.meta.url), 'utf8')
+    const thumbTick = loopR5.slice(loopR5.indexOf('async _thumbTick()'), loopR5.indexOf('_updateOneThumbnailAndWait(id) {'))
+    check('R-5 （空振り防止）サムネの tick を共通のループから取り出せている', thumbTick.length > 500, `${thumbTick.length} 文字`)
     const updThumb = body('updateThumbnail(force, onComplete', 'updateThumbnailsFromStorage(programInfos')
 
     check('R-5 リスト更新は「閉じているか」を見る', /_isSidebarOpen\(\)/.test(sidebarTick))
@@ -4250,29 +4256,177 @@ async function pageParityGroup() {
             && ts.thumbNextDelayMs(new Map(), new Set(), 1000, 20000) === 20000
             && ts.thumbNextDelayMs(new Map([['a', 999999]]), new Set(), 1000, 20000) === 20000)
     }
-    check('DJ-6 🔴 ニコ生ページは共通の関数で期限を決める',
-        /syncThumbDueTable\(this\._thumbDueAt, container\.children/.test(um)
-        && /pickDueThumb\(this\._thumbDueAt, this\._thumbInFlight, Date\.now\(\)\)/.test(um)
-        && /thumbNextDelayMs\(this\._thumbDueAt, this\._thumbInFlight/.test(um)
-        && /thumbCycleMsFor\(el, this\._currentThumbCycleMs\(\)\)/.test(um))
-    const tick = fnBody(kpc, 'function thumbTick()')
-    check('DJ-6 （空振り防止）kick.com のサムネの1回ぶんを取り出せている', tick.length > 300, `${tick.length} 文字`)
-    check('DJ-6 🔴 kick.com も番組ごと（1回に1件・共通の関数で選ぶ）',
-        /pickDueThumb\(thumbDueAt, thumbInFlight, Date\.now\(\)\)/.test(tick) && /updateOneThumbAndWait\(card\)/.test(tick)
-        && /syncThumbDueTable\(thumbDueAt, container\.children/.test(kpc),
-        '以前は20秒ごとに全件まとめて更新し、全カードが一斉に切り替わっていた')
-    check('DJ-6 🔴 kick.com も「取得が終わった時点＋周期」で次の期限を置く',
-        /thumbDueAt\.set\(target, Date\.now\(\) \+ thumbCycleMsFor\(/.test(tick))
-    check('DJ-6 🔴 kick.com も素通りした回は1周期空ける（0ms 再起床の無限ループを作らない）',
-        /scheduleThumbTick\(idled \? nicoThumbCycleMs\(\) : thumbNextDelayMs\(/.test(tick)
-        && /if \(!isOpen \|\| document\.hidden\) \{ idled = true; return \}/.test(tick))
+    const loopSrc = stripComments(rd('services/thumbLoop.js'))
+    check('DJ-6 🔴 サムネのループ（共通の部品）は共通の関数で期限を決める',
+        /syncThumbDueTable\(this\._thumbDueAt, container\.children/.test(loopSrc)
+        && /pickDueThumb\(this\._thumbDueAt, this\._thumbInFlight, Date\.now\(\)\)/.test(loopSrc)
+        && /thumbNextDelayMs\(this\._thumbDueAt, this\._thumbInFlight/.test(loopSrc)
+        && /thumbCycleMsFor\(el, this\._currentThumbCycleMs\(\)\)/.test(loopSrc))
+    check('DJ-6 🔴 ニコ生ページは共通のループを使う（自前のループを持たない）',
+        /installThumbLoop\(UpdateManager\.prototype\)/.test(um) && /initThumbLoopState\(this\)/.test(um)
+        && !/async _thumbTick\(\)/.test(um) && !/_syncThumbDueAt\(\) \{/.test(um))
+    // 2026-12-02: kick.com のサムネのループは共通の部品（services/thumbLoop.js）を使う形にした。
+    //    ループの性質（番組ごと・終わった時点＋周期・素通りは1周期空ける・2周期で前へ進む・止めたら待ちを終わらせる）は
+    //    ニコ生ページの検査（R-1 など）が本物の UpdateManager で確かめている＝同じ1つのコードを確かめている。
+    //    ここでは「kick.com がそれを使っていること」と「口が正しいこと」を縛る。
+    check('DJ-6 🔴 kick.com も共通のループを使う（自前のループを持たない）',
+        /initThumbLoopState\(thumbHost\)/.test(kpc) && /installThumbLoop\(thumbHost\)/.test(kpc)
+        && !/pickDueThumb|syncThumbDueTable|\bthumbNextDelayMs\(|\bthumbDueAt\b|function thumbTick|async _thumbTick/.test(kpc),
+        '以前は手で写したループを持ち、写しの側だけで不具合が出た（4回目のレビュー）')
+    const hostSrc = (kpc.match(/const thumbHost = \{[\s\S]*?\n\}/) || [''])[0]
+    check('DJ-6 （空振り防止）kick.com の口を取り出せている', hostSrc.length > 300, `${hostSrc.length} 文字`)
+    check('DJ-6 🔴 kick.com の口: 開いているか・背景か・生きているか・手動更新中か・周期・器',
+        /_isSidebarOpen: \(\) => isOpen,/.test(hostSrc) && /_isBackgroundTab: \(\) => !!document\.hidden,/.test(hostSrc)
+        && /_thumbIsAlive: \(\) => extensionAlive\(\),/.test(hostSrc) && /_thumbIsManualUpdating: \(\) => manualRefreshing,/.test(hostSrc)
+        && /_currentThumbCycleMs: \(\) => nicoThumbCycleMs\(\),/.test(hostSrc)
+        && /_thumbContainer: \(\) => document\.getElementById\('liveProgramContainer'\),/.test(hostSrc))
+    check('DJ-6 🔴 kick.com の1枚の更新は onlyIds で絞り、Kick をデータに足す（素の URL へ戻さない）',
+        /updateThumbnailsFromStorage\(infos, \{ onlyIds: new Set\(\[id\]\), onSettled \}\)/.test(hostSrc)
+        && /lastKickPrograms\.length \? stored\.concat\(lastKickPrograms\) : stored/.test(hostSrc))
+    check('DJ-6 🔴 kick.com はニコ生のカードだけ追撃する（追撃は共通のループが更新の前に待つ）',
+        /if \(!card \|\| card\.getAttribute\('data-service'\) === 'kick'\) return/.test(hostSrc) && /await chaseOneNicoThumb\(id, stored\)/.test(hostSrc))
+    check('DJ-6 kick.com は1枚につき保存データを1回だけ読む（追撃しなかった時は、追撃の前に読んだものを更新でも使う）',
+        /storedForThumb\.set\(id, stored\)/.test(hostSrc) && /const stored = storedForThumb\.get\(id\) \|\| getProgramInfos\(\) \|\| \[\]/.test(hostSrc)
+        && /storedForThumb\.delete\(id\)/.test(hostSrc))
+    const loopOne = loopSrc.slice(loopSrc.indexOf('_updateOneThumbnailAndWait(id) {'))
+    // ⚠️ `if (done) return;` は finish の中にもある。追撃の行より後ろのものを探すこと（最初の1つは finish の中）
+    const iGuard = loopOne.indexOf('guard = setTimeout(finish')
+    const iChase = loopOne.indexOf('await this._fetchLiveThumbIfPendingYoung(id)')
+    const iDone = iChase >= 0 ? loopOne.indexOf('if (done) return;', iChase) : -1
+    const iUpdate = loopOne.indexOf('this._thumbUpdateOne(id, finish)')
+    check('DJ-6 🔴 共通のループは、追撃も見張り（2周期）の中で待ち、追撃の後・見張りが切れていなければ1枚を更新する',
+        iGuard >= 0 && iGuard < iChase && iChase < iDone && iDone < iUpdate
+        && /\}\)\(\)\.catch\(\(\) => finish\(\)\)/.test(loopOne),
+        '追撃を見張りの外で待つと、返らない時にそのカードが「取得中」のまま止まる（まとめる時に一度抜けた・レビュー）')
+    check('DJ-6 共通のループは、ページごとに違う所を口からだけ読む（ページの名前を持たない）',
+        !/checkExtensionAlive|isPerformingManualUpdate|manualRefreshing|getElementById\('liveProgramContainer'\)|updateThumbnail\(|updateThumbnailsFromStorage/.test(loopSrc))
+    // kick.com と同じ形の持ち主（矢印関数の口を持つただのオブジェクト）で、共通のループを実際に動かす。
+    // 確かめること: 1回に1件ずつ・Kick のカードは周期が違う・手動更新の時は期限を送って二重に取らない・
+    //   画像や追撃が固まっても2周期で先へ進む・止めた後は取りに行かない・止めたら固まった待ちを終わらせる
+    {
+        const { initThumbLoopState, installThumbLoop } = await import('../src/services/thumbLoop.js')
+        const nap = (ms) => new Promise((r) => setTimeout(r, ms))
+        const savedDoc = globalThis.document
+        const mkCard = (id, svc) => ({ id, getAttribute: (k) => (k === 'data-service' ? svc : null) })
+        const container = { children: [mkCard('701', null), mkCard('702', null), mkCard('k9', 'kick')], contains: () => true }
+        globalThis.document = { hidden: false,
+            getElementById: (id) => (id === 'liveProgramContainer' ? container : container.children.find((c) => c.id === id) || null) }
+        const CYCLE = 150
+        let open = true
+        let manual = false
+        const calls = []
+        const chased = []
+        let hangUpdate = false        // 1枚の更新が settle しない（画像が固まった）
+        let hangChaseOnce = null      // この id の追撃を1回だけ返さない
+        let releaseChase = null
+        const host = {
+            _isSidebarOpen: () => open,
+            _isBackgroundTab: () => false,
+            _currentThumbCycleMs: () => CYCLE,
+            _thumbIsAlive: () => true,
+            _thumbIsManualUpdating: () => manual,
+            _thumbContainer: () => container,
+            _fetchLiveThumbIfPendingYoung: async (id) => {
+                chased.push(id)
+                if (id === hangChaseOnce) { hangChaseOnce = null; await new Promise((r) => { releaseChase = r }) }
+            },
+            _thumbUpdateOne: (id, onSettled) => { calls.push(id); if (!hangUpdate) onSettled() },
+        }
+        initThumbLoopState(host)
+        installThumbLoop(host)
+        try {
+            host.startThumbnailLoop()
+            await nap(CYCLE * 2.5)
+            const nicoCount = calls.filter((c) => c !== 'k9').length
+            const kickCount = calls.filter((c) => c === 'k9').length
+            check('DJ-6 （空振り防止）kick.com 形の持ち主でも共通のループが回る', nicoCount >= 2, JSON.stringify(calls))
+            check('DJ-6 🔴 Kick のカードはニコ生より長い周期（60秒）で、この間は取らない', kickCount === 0, JSON.stringify(calls))
+            check('DJ-6 追撃は更新の前に毎回呼ばれる（同じ番組が同じ回数）',
+                chased.filter((c) => c === '701').length === calls.filter((c) => c === '701').length, `追撃 ${chased.join(',')} / 更新 ${calls.join(',')}`)
+
+            // 閉じて期限を過ぎさせ、開いた時と同じ手順（張り直し→期限を送る）。送らなければ張り直しが 0ms でループを起こす
+            open = false
+            await nap(CYCLE * 3)
+            calls.length = 0
+            open = true
+            manual = true
+            host._refreshThumbSchedule()
+            host._deferThumbsForManualUpdate()
+            await nap(60)
+            manual = false
+            check('DJ-6 🔴 手動更新の時は期限を送り、開いた直後にループが取らない（全件の取り直しと二重にしない）', calls.length === 0, JSON.stringify(calls))
+
+            // 画像が固まっても（settle しない）、2周期で見張りが切れて次の周期にまた取る
+            hangUpdate = true
+            calls.length = 0
+            await nap(CYCLE * 5)
+            hangUpdate = false
+            const again701 = calls.filter((c) => c === '701').length
+            check('DJ-6 🔴 画像が固まっても2周期で先へ進み、同じカードをまた取る（「取得中」のまま止まらない）', again701 >= 2, JSON.stringify(calls))
+
+            // 追撃（詳細API）が返らなくても、2周期で先へ進む。前の kick.com は見張りの中で待っていた（まとめた時に一度抜けた）
+            calls.length = 0
+            hangChaseOnce = '702'
+            await nap(CYCLE * 5)
+            const after702 = calls.filter((c) => c === '702').length
+            check('DJ-6 🔴 追撃が返らなくても2周期で先へ進み、そのカードもまた更新される', after702 >= 1, `更新 ${JSON.stringify(calls)}`)
+            // 見張りが切れた後に、返らなかった追撃が遅れて返っても、その古い回の更新はしない
+            const before = calls.length
+            if (releaseChase) releaseChase()
+            await nap(5)
+            check('DJ-6 見張りが切れた回の追撃が遅れて返っても、その回の更新はしない', calls.length === before, `${before} → ${calls.length}`)
+
+            // 止めた後は、追撃の続きで画像を取りに行かない
+            calls.length = 0
+            hangChaseOnce = '701'
+            const waitingChase = host._updateOneThumbnailAndWait('701')
+            await nap(10)
+            host.destroyThumbnailLoop()
+            if (releaseChase) releaseChase()
+            await nap(10)
+            await waitingChase
+            check('DJ-6 🔴 止めた後は、追撃の続きで画像を取りに行かない（撤収・無効化の後）', !calls.includes('701'), JSON.stringify(calls))
+
+            // 取得が返らない（固まった）1枚ぶんを待たせたまま止めると、その待ちが終わること
+            // ⚠️ 「待ちの一覧が空になったか」で見ないこと。止める処理は一覧を空にするので、終わらせなくても空になる（変異検査で空振りした）。
+            host.startThumbnailLoop()
+            hangUpdate = true
+            const waiting = host._updateOneThumbnailAndWait('702').then(() => 'done')
+            await nap(20)
+            host.destroyThumbnailLoop()
+            const settled = await Promise.race([waiting, nap(80).then(() => 'still waiting')])
+            check('DJ-6 🔴 止めたら待っている1枚ぶんを終わらせる（固まった取得を抱えたままにしない）', settled === 'done', settled)
+            hangUpdate = false
+
+            // 1枚の更新がその場で例外を投げても、見張りをすぐ終わらせる（2周期ぶんタイマーと記録を抱えない）
+            const realUpdate = host._thumbUpdateOne
+            host._thumbUpdateOne = () => { throw new Error('壊れたデータ（試験）') }
+            host.startThumbnailLoop()
+            const thrown = host._updateOneThumbnailAndWait('701').then(() => 'done')
+            const thrownResult = await Promise.race([thrown, nap(40).then(() => 'still waiting')])
+            check('DJ-6 1枚の更新が例外を投げても、見張りをその場で終わらせる', thrownResult === 'done' && host._pendingGuards.size === 0,
+                `${thrownResult} / 残っている見張り ${host._pendingGuards.size}`)
+            host._thumbUpdateOne = realUpdate
+            host.destroyThumbnailLoop()
+
+            // 同じ名前のメソッドを黙って上書きしない
+            let threw = false
+            try { installThumbLoop({ _thumbTick() {} }) } catch (e) { threw = true }
+            check('DJ-6 共通のループは、持ち主に同じ名前があれば黙って上書きせず止める', threw)
+        } finally {
+            host.destroyThumbnailLoop()
+            globalThis.document = savedDoc
+        }
+    }
     const manualK = fnBody(kpc, 'async function manualRefresh()')
     check('DJ-6 🔴 kick.com の手動更新は、始める時に1回だけ期限を先へ送る（全件の取り直しと二重に取らない）',
-        /manualRefreshing = true\s*\n\s*deferThumbsForManualRefresh\(\)/.test(manualK)
-        && /thumbDueAt\.set\(id, now \+ thumbCycleMsFor\(/.test(fnBody(kpc, 'function deferThumbsForManualRefresh()')),
+        /manualRefreshing = true\s*\n\s*thumbHost\._deferThumbsForManualUpdate\(\)/.test(manualK),
         '開いた直後に、ループと全件の取り直しの両方で全部のサムネを2回取っていた（3回目のレビュー）')
     check('DJ-6 🔴 手動更新の間ずっと期限を送り続けない（取得が遅いとその間サムネが止まる）',
-        !/thumbDueAt\.set/.test(fnBody(kpc, 'function syncThumbDue()')), '4回目のレビュー')
+        (manualK.match(/_deferThumbsForManualUpdate\(\)/g) || []).length === 1
+        // ⚠️ 共通のループはオブジェクトの中のメソッドなので fnBody（列0 の閉じ括弧まで）では切れない。次のメソッドの頭で切る
+        && !/_deferThumbsForManualUpdate|_thumbDueAt\.set/.test(loopSrc.slice(loopSrc.indexOf('_syncThumbDueAt() {'), loopSrc.indexOf('_refreshThumbSchedule() {'))),
+        '4回目のレビュー')
     check('DJ-6 🔴 kick.com の手動更新は重ねない（後の分が先に終わって印を下ろし、全件を2回取っていた）',
         /if \(manualRefreshing\) return\s*\n\s*manualRefreshing = true/.test(manualK))
     check('DJ-10 🔴 kick.com の手動更新・全件の取り直しは、拡張が無効化された後は何もしない',
@@ -4344,33 +4498,26 @@ async function pageParityGroup() {
         '撤収したページで自動移動の監視が始まり、幅の変数を書き戻していた（3回目のレビュー）')
     // ⚠️ **位置で縛る**（止めた直後・張る前）。どの関数の中にも、タイマーの中の `if (!extensionAlive()) return …` が別にあり、
     //    語の有無で見ると先頭の確かめを消しても合格した（変異検査で素通り）。
-    for (const [fn, stopper] of [['function startTimer()', 'stopListTimer'], ['function startThumbLoop()', 'stopThumbTimer'], ['function startReconciler()', 'stopReconciler']]) {
+    check('DJ-10 🔴 拡張が無効化された後は張らない: function startThumbLoop()',
+        /function startThumbLoop\(\) \{\s*\n\s*if \(!extensionAlive\(\)\) return[^\n]*\n\s*thumbHost\.startThumbnailLoop\(\)/.test(kpc),
+        '起動の await の間に無効化されると、後始末の後に張られて誰も止めなかった（3回目のレビュー）')
+    for (const [fn, stopper] of [['function startTimer()', 'stopListTimer'], ['function startReconciler()', 'stopReconciler']]) {
         check(`DJ-10 🔴 拡張が無効化された後は張らない: ${fn}`,
             new RegExp(`\\{\\s*\\n\\s*${stopper}\\(\\)\\s*\\n\\s*if \\(!extensionAlive\\(\\)\\) return(?! ${stopper})`).test(fnBody(kpc, fn)),
             '起動の await の間に無効化されると、後始末の後に張られて誰も止めなかった（3回目のレビュー）')
     }
     check('DJ-10 リストの定期取得は無効化を見つけたら自分で止まる', /if \(!extensionAlive\(\)\) return stopListTimer\(\)/.test(fnBody(kpc, 'function startTimer()')))
     check('DJ-6 🔴 kick.com も一覧を描いた直後にサムネの期限を配り、目覚ましを張り直す（ニコ生ページの _refreshThumbSchedule と同じ）',
-        /if \(thumbLoopRunning\) \{\s*\n\s*syncThumbDue\(\)\s*\n\s*scheduleThumbTick\(thumbNextDelayMs\(/.test(inner),
-        '待たせると新しいカードの最初の定期更新が最大1周期遅れる')
-    check('DJ-6 kick.com のサムネに setInterval を使わない（一斉更新の形を戻さない）',
-        !/thumbTimer = setInterval/.test(kpc))
-    const one = fnBody(kpc, 'function updateOneThumbAndWait(card)')
-    check('DJ-6 kick.com の1枚ぶんは onlyIds で絞り、Kick をデータに足す（素の URL へ戻さない）',
-        /onlyIds: new Set\(\[card\.id\]\), onSettled: finish/.test(one)
-        && /lastKickPrograms\.length \? stored\.concat\(lastKickPrograms\) : stored/.test(one))
-    check('DJ-6 kick.com の1枚ぶんは固まっても2周期で前へ進む', /setTimeout\(finish, nicoThumbCycleMs\(\) \* 2\)/.test(one))
-    check('DJ-6 kick.com はニコ生のカードだけ、**追撃を待ってから**更新する（ニコ生ページの _thumbTick と同じ順番）',
-        /!== 'kick' && await chaseOneNicoThumb\(card\.id, stored\)/.test(one)
-        && one.indexOf('await chaseOneNicoThumb(') < one.indexOf('updateThumbnailsFromStorage('))
+        /thumbHost\._resyncThumbSchedule\(\)/.test(inner)
+        && !/_refreshThumbSchedule/.test(inner),
+        '待たせると新しいカードの最初の定期更新が最大1周期遅れる。止めたループを張り直す _refreshThumbSchedule は使わない（撤収・無効化の後）')
     const chaseOne = fnBody(kpc, 'async function chaseOneNicoThumb(id, stored)')
     check('DJ-6 1番組の追撃は部品の判定で絞り、番組ごとに重ねない（全番組の Map は作らない）',
         /needsLiveThumbChase\(info, Date\.now\(\)\)/.test(chaseOne) && /chasingThumbIds\.has\(id\)/.test(chaseOne)
         && /chasingThumbIds\.delete\(id\)/.test(chaseOne) && !/new Map\(/.test(chaseOne)
         && /chaseLiveThumbIfYoung\(id, fetchProgramDetailViaSw\)/.test(chaseOne))
-    check('DJ-6 ループを止めたら待っている1枚ぶんを終わらせる（ニコ生ページの _pendingGuards と同じ）',
-        /for \(const finish of \[\.\.\.pendingThumbFinishes\]\) finish\(\)/.test(fnBody(kpc, 'function stopThumbTimer()'))
-        && /pendingThumbFinishes\.add\(finish\)/.test(one) && /pendingThumbFinishes\.delete\(finish\)/.test(one))
+    check('DJ-6 kick.com はループを止める時、共通のループの後始末（期限表を捨てる・待ちを終わらせる）を使う',
+        /thumbHost\.destroyThumbnailLoop\(\)/.test(fnBody(kpc, 'function stopThumbTimer()')))
     const initK = kpc.slice(kpc.indexOf('async function init()'))
     check('DJ-6 kick.com はサムネのループを起動時に始める（自動更新 OFF でも回す）',
         /\n {4}startThumbLoop\(\)/.test(initK) && !/startThumbLoop\(\)/.test(fnBody(kpc, 'function startTimer()')))
@@ -4974,9 +5121,10 @@ async function kickNewProgramsGroup() {
             /chaseLiveThumbIfYoung\(id, fetchProgramDetailViaSw\)/.test(kick)
             && /return \(await fetchProgramInfoViaSw\(liveId\)\)\.data/.test(kick))
         // 2026-12-02: サムネは番組ごとの更新になった（doc/09 項目DJ-6）。追撃は1枚ぶんの更新の中で行う。
-        const thumbLoop = (kick.match(/function updateOneThumbAndWait\(card\) \{[\s\S]*?\n\}/) || [''])[0]
+        // 2026-12-02: サムネのループは共通の部品へ。kick.com の追撃は持ち主（thumbHost）の口の中にある。
+        const thumbLoop = (kick.match(/const thumbHost = \{[\s\S]*?\n\}/) || [''])[0]
         check('DF （空振り防止）サムネの周期を取り出せている', thumbLoop.length > 200, `${thumbLoop.length} 文字`)
-        check('DF 🔴 kick.com はサムネの周期で追撃する', /await chaseOneNicoThumb\(card\.id, stored\)/.test(thumbLoop))
+        check('DF 🔴 kick.com はサムネの周期で追撃する', /await chaseOneNicoThumb\(id, stored\)/.test(thumbLoop))
         check('DF 🔴 kick.com は新しく立ったカードをその場で追撃する（20秒待たせない）',
             /chaseNewNicoThumbs\(newNicoIds, getProgramInfos\(\) \|\| \[\]\)/.test(kick) && /for \(const \[id, el\] of newElements\)/.test(kick))
         const chaseBody = (kick.match(/function chaseNewNicoThumbs\(ids, stored\) \{[\s\S]*?\n\}/) || [''])[0]
@@ -4987,7 +5135,7 @@ async function kickNewProgramsGroup() {
         check('DF 🔴 追撃の候補は部品の判定（needsLiveThumbChase）で先に絞る（番組ごとに storage を読まない）',
             /needsLiveThumbChase\(byId\.get\(`lv\$\{id\}`\), now\)/.test(chaseBody))
         check('DF 追撃は Kick のカードを対象にしない',
-            /getAttribute\('data-service'\) !== 'kick' && await chaseOneNicoThumb\(/.test(thumbLoop))
+            /card\.getAttribute\('data-service'\) === 'kick'\) return/.test(thumbLoop))
     } finally {
         globalThis.localStorage.setItem('programInfos', saved == null ? '[]' : saved)
     }
