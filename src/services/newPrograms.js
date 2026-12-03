@@ -45,6 +45,18 @@ export function mergeProgramSources(notifyList, fetched, getStored) {
     const storedById = new Map(Array.isArray(stored) ? stored.map((x) => [x.id, x]) : [])
     const now = Date.now()
 
+    // 🔴 **前回の一覧を土台にした周期は、土台の「仮のレコード」より storage の本物を使う**（2026-12-03 のレビュー）。
+    //    フォローAPIだけ落ちた周期は、両ページとも前回の一覧を fetched として渡す（doc/09 項目DF）。そこには
+    //    notifybox から作った仮のレコード（来場者0・開始時刻は推定）が混じる。その間に**別のタブ**がフォローAPIで
+    //    同じ番組の本物を storage に書いていても、仮のほうが勝ち、種蒔き（seedNewProgramsToStorage）が本物を
+    //    仮で上書きしていた。来場者の履歴に0が入るので、次に本物が書かれた時に推定同接が跳ねる。
+    //    ⚠️ 置き換えるのは仮のレコードだけ。フォローAPIで今取ったレコードは storage より新しいので触らない。
+    for (const [id, p] of byId) {
+        if (!p || p._source !== 'notifybox') continue
+        const cached = storedById.get(id)
+        if (cached && cached._source !== 'notifybox') byId.set(id, cached)
+    }
+
     notifyList.forEach((row, i) => {
         if (!row || row.id == null) return
         const id = 'lv' + String(row.id).replace(/^lv/, '')

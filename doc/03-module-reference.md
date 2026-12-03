@@ -96,7 +96,7 @@
 
 | エクスポート | 説明 |
 |-------------|------|
-| `mergeProgramSources(notifyList, fetched, getStored)` | notifybox とフォローAPIの和集合。優先順位は「フォローAPI ＞ storage の前回値 ＞ notifybox の最小レコード（`mapNotifyboxRowToInfo`・名前とアイコンつき）」。`notifyList` が `false` なら `fetched` をそのまま返し、storage も読まない |
+| `mergeProgramSources(notifyList, fetched, getStored)` | notifybox とフォローAPIの和集合。優先順位は「フォローAPI ＞ storage の前回値 ＞ notifybox の最小レコード（`mapNotifyboxRowToInfo`・名前とアイコンつき）」。`notifyList` が `false` なら `fetched` をそのまま返し、storage も読まない。**`fetched` に混じった仮のレコード**（`_source:'notifybox'`。フォローAPIだけ落ちた周期に前回の一覧を渡した時）は、storage に本物があればそちらを使う（別のタブの本物を仮で上書きしない・doc/09 項目DJ の6回目） |
 | `seedNewProgramsToStorage(programs)` | `_source==='notifybox'` の最小レコードだけ storage に upsert（追撃の前提・次の周期から前回値として拾われる） |
 | `chaseLiveThumbIfYoung(id, fetchDetail)` | storage のレコードが「user・非会員・サムネ空・開始から `newProgramFastPollMs`（3分）以内」の時だけ `fetchDetail(id)`（詳細APIの `data`）を呼び、ライブスクショ形の URL なら `patchProgramThumbnail` で書き戻す。書き換えたら true。ニコ生ページは `fetchProgramInfo`、kick.com は SW 経由を渡す |
 

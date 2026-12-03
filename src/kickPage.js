@@ -390,6 +390,7 @@ function watchPointerForNudge() {
  * ⚠️ Kick は保存領域に入れていないので、直近の取得結果を足す。
  */
 function rerankInPlace() {
+    if (!isActive) return // 撤収した古い写しは並べ直さない（新しい写しの器を古い Kick の一覧で並べ直していた）
     const c = document.getElementById('liveProgramContainer')
     if (!c) return
     const stored = getProgramInfos() || []
@@ -743,6 +744,9 @@ function chaseNewNicoThumbs(ids, stored) {
         .then((done) => {
             const patched = new Set(done.filter(Boolean))
             if (!patched.size) return
+            // 裏タブでは描かない（描画は requestAnimationFrame で進むので、裏では表に戻るまで溜まり、保存データ一式を抱え続ける）。
+            // 保存データには書いてあるので、表に戻った時に共通のループが描く（新しいカードの期限は「今すぐ」）。
+            if (document.hidden) return
             const stored = getProgramInfos() || []
             updateThumbnailsFromStorage(withKickPrograms(stored), { onlyIds: patched })
         })
@@ -821,6 +825,10 @@ function setApiError(show, reason) {
  */
 async function refreshPrograms() {
     if (!extensionAlive()) return
+    // 🔴 **連携を切った後（teardown）の写しは何もしない**（2026-12-03 のレビュー）。連携を切って入れ直すと、SW が
+    //    同じタブへ新しい写しを注入し、古い写しは撤収したまま残る。古い写しのリスナー（設定の「有効にした直後は取り直す」）は
+    //    外れないので、以後の許可の知らせで古い写しが一覧を取り、**新しい写しの器へ**古い状態で描いていた。
+    if (!isActive) return
     if (isRefreshing) return
 
     const container = document.getElementById('liveProgramContainer')
