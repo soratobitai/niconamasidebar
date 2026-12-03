@@ -6,7 +6,7 @@ import { makeProgramElement, applyRankAttributes, updateThumbnailsFromStorage, f
 import { setProgramContainerWidth } from '../ui/layout.js';
 import { sortPrograms } from '../utils/sorting.js';
 import { orderComparator, orderByBeginAtDesc } from '../utils/programOrder.js';
-import { updateThumbnailInterval, manualThumbWaitMaxMs, reorderFlipDurationMs, minLoadingDurationMs, fallbackUpdateIntervalSec, endedByAutoNextValidMs } from '../config/constants.js';
+import { updateThumbnailInterval, manualThumbWaitMaxMs, loadingSessionTimeoutMs, reorderFlipDurationMs, minLoadingDurationMs, fallbackUpdateIntervalSec, endedByAutoNextValidMs } from '../config/constants.js';
 import { checkExtensionAlive } from '../utils/extensionAlive.js';
 import { EndedProgramFilter } from '../services/endedPrograms.js';
 import { mergeProgramSources, seedNewProgramsToStorage, chaseLiveThumbIfYoung } from '../services/newPrograms.js';
@@ -39,6 +39,8 @@ export class UpdateManager {
         // 手動更新がサムネ反映の完了通知を待つ上限（doc/09 項目AC-1）。
         // フィールドに持たせてあるのは検証用に短縮できるようにするため（scripts/verify-sidebar-loop.mjs）。
         this._manualThumbWaitMs = manualThumbWaitMaxMs;
+        // 手動更新がリストの取得を待つ上限（kick.com と同じ60秒・2026-12-02 のレビュー）。検証用に短縮できるようフィールドに持つ。
+        this._manualListWaitMs = loadingSessionTimeoutMs;
         // === サムネ更新の常設ループ ===
         // サイドバー側と同じモデル。「番組ごとの次に更新してよい時刻」が唯一の正で、
         // タイマーは1本の目覚ましだけ。旧実装は番組数ぶんの自己連鎖タイマー＋世代トークンで、
@@ -311,14 +313,28 @@ export class UpdateManager {
         if (this.isPerformingManualUpdate) {
             return;
         }
+        // 拡張が無効化された後は何もしない（全件の取り直しもしない・kick.com と同じ・2026-12-02 のレビュー）
+        if (!checkExtensionAlive()) return;
         this.isPerformingManualUpdate = true;
-        // 全件を取り直すので、ループの期限を先へ送る（同じサムネを2回取らない・_deferThumbsForManualUpdate）。
-        this._deferThumbsForManualUpdate();
         // 自分が始めたセッションのIDを覚えておく。相乗り（＝別の更新が先に動いていた）なら null で、
         // その場合は finish しない。持ち主が最後まで施錠を保つ（doc/09 項目AG）。
         let sessionId = null;
         try {
-            sessionId = await this.updateSidebar();
+            // 全件を取り直すので、ループの期限を先へ送る（同じサムネを2回取らない・_deferThumbsForManualUpdate）。
+            // ⚠️ try の中で送ること。外で例外が出ると finally を通らず、手動更新中の印が残って以後ずっと動かない。
+            this._deferThumbsForManualUpdate();
+            // 🔴 **リストの取得は60秒で見捨てる**（kick.com と同じ・2026-12-02 のレビュー）。取得の fetch に期限は無く、
+            //    返らないと手動更新中の印が下りない。その間、更新ボタンは押しても何も起きず、新しいカードのサムネも後回しになる。
+            //    見捨てた取得が後で返っても、描画は世代（_renderGen）で守られている。セッションは LoadingManager が60秒で閉じる。
+            let abandon = null;
+            const abandoned = new Promise((resolve) => { abandon = setTimeout(() => resolve(null), this._manualListWaitMs); });
+            const listing = this.updateSidebar();
+            listing.catch(() => { /* 見捨てた後の失敗で未処理の拒否にしない */ });
+            try {
+                sessionId = await Promise.race([listing, abandoned]);
+            } finally {
+                clearTimeout(abandon);
+            }
 
             // サムネイル更新。
             // 完了通知は待つが、上限を切って必ず前へ進める（doc/09 項目AC-1）。

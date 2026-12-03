@@ -110,11 +110,13 @@
 | エクスポート | 説明 |
 |-------------|------|
 | `initThumbLoopState(host)` | ループの状態（`_thumbDueAt`・`_thumbInFlight`・`_pendingGuards`・タイマーと印）を持ち主に用意する |
-| `installThumbLoop(target)` | ループのメソッド（`startThumbnailLoop`・`_thumbTick` など。名前は UpdateManager にあった時のまま）を持ち主へ入れる。**同じ名前が既にあれば止める**（黙って上書きしない） |
-| `thumbLoopMethods` | メソッドの本体。持ち主は「口」を用意する: `_isSidebarOpen`・`_isBackgroundTab`・`_currentThumbCycleMs`・`_thumbIsAlive`・`_thumbIsManualUpdating`・`_thumbContainer`・`_fetchLiveThumbIfPendingYoung`・`_thumbUpdateOne` |
+| `installThumbLoop(target)` | ループのメソッド（`startThumbnailLoop`・`_thumbTick` など。名前は UpdateManager にあった時のまま）を持ち主へ入れる。**同じ名前が既にあれば入れずに console.error で知らせる**（黙って上書きしない。⚠️ 例外は投げない＝読み込みで投げるとサイドバーが丸ごと出なくなる） |
+| `thumbLoopMethods` | メソッドの本体。持ち主は「口」を用意する: `_isSidebarOpen`・`_isBackgroundTab`・`_currentThumbCycleMs`・`_thumbIsAlive`・`_thumbIsManualUpdating`・`_thumbContainer`・`_fetchLiveThumbIfPendingYoung(id)`・`_thumbUpdateOne(id, onSettled, prepared)`。`_fetchLiveThumbIfPendingYoung` の返り値はそのまま `_thumbUpdateOne` の `prepared` へ渡る（kick.com: 追撃しなかった時に読んだ保存データ。1枚につき1回だけ読む） |
 
 - `_resyncThumbSchedule()` … 期限表の更新＋目覚まし。**止めたループは張り直さない**（kick.com が一覧を描いた直後に使う）。`_refreshThumbSchedule()` はこれに「止めたループの張り直し」を足したもの（ニコ生ページで開いた時・描いた直後）。
 - `_updateOneThumbnailAndWait(id)` … **追撃（詳細API）も見張り（2周期）の中で待つ**。見張りが切れた・止めた後は更新しない。例外でも見張りをその場で終える。
+- 「読み込み直後の一斉配布（1周期先）」は印 `_thumbFirstAssignPending` で持つ。**期限表が空かで決めないこと**（放送中0件でカードを全部消すので途中でも空になり、次の新着を1周期遅らせた・doc/09 項目DJ の5回目のレビュー）。
+- カードは器の子から探す（`_thumbCardIn`）。kick.com はサイドバーが body の後ろにあるので、`getElementById` だとページの同じ id の要素を拾う。
 - 期限の計算（配る・選ぶ・寝る時間・周期）は `services/thumbSchedule.js`（時刻の計算だけ）。
 
 ---
@@ -214,7 +216,7 @@ watch ページ上の「**番組終了ガイド**」を検知して自動移動�
 | `destroySidebarLoop()` | 常設ループを止める（`cleanup` ＝ページ離脱時のみ）。**「閉じたら止める」には使わない**。完全な片道にはせず `resetSidebarSchedule` から再武装できる（bfcache 復帰・遷移キャンセルでページが生き残る場合があるため） |
 | `resetSidebarSchedule()` | 次回取得の期限を「今から1周期後」に置き直すだけ（旧 `restartSidebarUpdate` 相当）。ループは作らない。呼ばれるのは**サイドバーを開いた時／手動更新の完了後／更新間隔の変更時**の3箇所で、いずれも `isOpen` ガード付き |
 | `_sidebarTick()` | ループ1回ぶん。毎回 `isOpen` → 期限（`_sidebarNextDueAt`） → `isLoading()` の順で判定して素通りする。**裏タブ判定は無い**（655df9c の意図的決定。`document.hidden` を見るのはサムネ側だけ）。取得したら**自分が始めたセッションだけ**を `finishSessionWithMinDuration(1000, sessionId)` で閉じる。`finally` で必ず次を張るのでループが死ぬ経路は destroy だけ。周期は「この回が終わった時点＋1周期」＝旧の自己再帰と同じく **interval＋作業時間**。**サムネの全件同時更新は呼ばない**（一斉感を無くすため。反映は各番組の自己連鎖サイクル任せ。新規/削除カードは `updateSidebar` 末尾の `_refreshThumbSchedule` が拾う） |
-| `performManualUpdate()` ★ | 手動更新（初回ロード・更新ボタン・タブ復帰・再オープン**共通**）。`updateSidebar()`→`updateThumbnail(true)`→最低1秒ローディング→（開いていれば）`resetSidebarSchedule()`。詳細は毎回スクレイプで全件更新されるためTTLや「軽量/しっかり」の区別は無い。**多重防止**：冒頭 `isPerformingManualUpdate` in-flight ガードで、開閉/タブ復帰/自動移動が重なった時の二重取得を直列化 |
+| `performManualUpdate()` ★ | 手動更新（初回ロード・更新ボタン・タブ復帰・再オープン**共通**）。`updateSidebar()`→`updateThumbnail(true)`→最低1秒ローディング→（開いていれば）`resetSidebarSchedule()`。詳細は毎回スクレイプで全件更新されるためTTLや「軽量/しっかり」の区別は無い。**多重防止**：冒頭 `isPerformingManualUpdate` in-flight ガードで、開閉/タブ復帰/自動移動が重なった時の二重取得を直列化。拡張が無効化された後は何もしない。リストの取得は `_manualListWaitMs`（60秒・kick.com と同じ）で見捨てて先へ進む |
 | `updateSidebar()` | リスト＋詳細を取得して描画。**開始したローディングセッションIDを返す**（呼び出し元が自分のぶんだけ閉じられるように）。既に別のセッションが動いている時は**新しく立てず相乗りし `null` を返す** — `startSession` は前セッションを finish せず上書きするため、素直に立てると持ち主からロックを奪い、それを閉じると持ち主がまだ走っているのに `isLoading()` が false へ落ちる |
 | `_refreshDetailsViaScrape()` | `fetchFollowedProgramsViaPage()`（メソッド名は据え置き。実体はスクレイプではなくJSON API）→ 成功時のみ `upsertProgramInfos` で storage へ全件書き戻し。失敗時は何もしない＝その周は詳細が古いまま（**フォールバック無し**） |
 | `updateSidebar()` ★★ | ①セッション開始（動いていれば相乗り）②**描画世代を採番**（`++_renderGen`）③`Promise.all([fetchLivePrograms(100), _refreshDetailsViaScrape()])` ④**世代チェック** — 後発の取得が既に描画済みなら**ここで降りる**（項目AP）⑤`_mergeSources` で和集合 → `_orderByBeginAtDesc` で `beginAt` 降順 ⑥既存カードは**その場更新**（`applyProgramInfoToCard`＝タイトル/リンク/配信者名/アイコン/`data-src`＋`active-point`/`data-api-index`）、新規は `makeProgramElement` ⑦**構造が変わった時だけ**（追加・削除・`_sortOrderChanged`）`flipReorder` のコールバック内でフラグメントを組んで `replaceChildren` →ソート ⑧カラム幅→番組数→`_refreshThumbSchedule()`。番組ごとに try/catch で1件失敗しても全体は描画。**両方**失敗時と和集合が空の時は既存DOM維持 |
@@ -279,7 +281,7 @@ watch ページ上の「**番組終了ガイド**」を検知して自動移動�
 | `_dropEndedByNotifybox(programs, notifyList)` (UpdateManager) | **notifybox から消えた番組を終了とみなして外す**（項目BF）。🔴 不在を根拠にするのは「取得成功」「応答が要求件数未満」「その番組が以前 notifybox に載っていた」の3条件が揃った時だけ。1つでも外すと**生きている番組が黙って消える** |
 | `applyRankAttributes(el, data)` | 並べ替えが読む属性を**まとめて**書く**唯一の書き手**（人気順の `active-point` と同点用の `data-begin-at`、よく見る順の `data-watch-count`。タブ分離が読む `data-service`）。⚠️ **読み手のない属性を足さないこと** — 覗き窓の `data-total`・`data-comment-weight`・`data-comment-ratio` は誰も読まないまま毎周期書かれ続けていた（2026-08-13 に撤去・項目CM-2）。🔴 **個別に書かないこと** — 以前は生成時とその場更新の2箇所で個別に書き、「片方だけ書くと同点時の並びが古い値で決まる」を⚠️コメントで守っていた（doc/09 項目BE） |
 | （内部）`handleThumbnailError` | サムネ読み込み失敗時のフォールバック（`data-src`→loading.gif）。✅ 2026-07-11に `makeProgramElement` で各imgへ直接配線（旧 `attachThumbnailErrorHandlers` は未使用のため削除） |
-| `updateThumbnailsFromStorage(programInfos, {force,onComplete,onlyIds,onSettled})` ★★ | ⚠️ ライブサムネを持たない番組（チャンネル等）では `syncStaticThumb` が**唯一の表示経路**（`applyProgramInfoToCard` は `img.src` を触らないため）。「loading.gif の時だけ戻す」にすると絵が永久に出なくなる（項目AZ）。 localStorageの番組情報を元に各サムネを更新。既定は**コンテナ内の全 `.program_thumbnail_img`**（✅ 可視限定は撤去）。`onlyIds` 指定時はその id 集合の番組だけ更新（番組ごと自己連鎖サイクルで使う）。`computeNext` でURL決定（memberOnlyはスキップ）。**TTL**(`thumbnailTtlMs`)内かつ同キーは skip、失敗は**指数バックオフ**(`nextTryAt`)。`new Image()` でプリロード成功時のみ差し替え（フリッカ防止）。50件チャンク＋`requestAnimationFrame`。**`onSettled`** は全プリロードが settle したら1回だけ発火し、`_updateOneThumbnailAndWait` がこれを待って次サイクルを張る（＝作業時間ぶん自然にドリフトする） |
+| `updateThumbnailsFromStorage(programInfos, {force,onComplete,onlyIds,onSettled})` ★★ | ⚠️ ライブサムネを持たない番組（チャンネル等）では `syncStaticThumb` が**唯一の表示経路**（`applyProgramInfoToCard` は `img.src` を触らないため）。「loading.gif の時だけ戻す」にすると絵が永久に出なくなる（項目AZ）。 localStorageの番組情報を元に各サムネを更新。既定は**コンテナ内の全 `.program_thumbnail_img`**（✅ 可視限定は撤去）。`onlyIds` 指定時はその id 集合の番組だけ更新（番組ごと自己連鎖サイクルで使う）。`computeNext` でURL決定（memberOnlyはスキップ）。**TTL**(`thumbnailTtlMs`)内かつ同キーは skip（**作る時にキャッシュよけ付きで読んだカード**＝`makeProgramElement` が付ける `dataset.freshAt` も、同キーなら **force でも** TTL の間は skip。Kick のカードには付けない）、失敗は**指数バックオフ**(`nextTryAt`)。`new Image()` でプリロード成功時のみ差し替え（フリッカ防止）。50件チャンク＋`requestAnimationFrame`。**`onSettled`** は全プリロードが settle したら1回だけ発火し、`_updateOneThumbnailAndWait` がこれを待って次サイクルを張る（＝作業時間ぶん自然にドリフトする） |
 | `sortProgramsByActivePoint(container)` | `active-point` 降順に並べ替え（人気順の実体）。比較器は `utils/programOrder.js` の `compareByActivePoint` |
 | `resolveLiveThumbnailBaseUrl(info)` | ライブサムネのベースURLを provider 別に選ぶ純関数（user=`liveScreenshotThumbnailUrls.middle` / channel=`large1280x720ThumbnailUrl`） |
 | `deriveCardFields(data)` | 番組データ→カードに書く値一式（id/リンク/配信者名/サムネURL/アイコン/タイトル）を導出する純関数。`makeProgramElement` と `applyProgramInfoToCard` の**共通の土台**。`data.id` は `lv` 有無どちらでも受ける（カードDOM id は数値・視聴URLは `lv` 付き、という規約の唯一の生成点） |

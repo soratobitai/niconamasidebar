@@ -10,15 +10,18 @@
  * 【一覧の根拠】2026-12-02 に1階層のパスを実際に開いて確かめた（ログインしていない状態）。
  *   - サイトのページ（チャンネルではない）: 下の一覧。ログインが要るページ（following・dashboard・settings・drops・
  *     transactions・subscriptions・wallet）は、ログインしていないとトップへ戻されるか「Channel Not Found」になる。
- *   - **チャンネルページになる**: messages・about・video・videos・clips・transparency・notifications・signup・brand・
+ *   - **チャンネルページになる**（ログインしていない時）: about・video・videos・clips・transparency・notifications・signup・brand・
  *     download・terms-and-conditions・careers・creators・store・shop（その名前のチャンネルがある）。
  *     ⚠️ 公開API（/api/v2/channels/<名前>）では区別できない。上の名前は API も 200 を返す。**ページを開いて確かめること。**
+ *   - ⚠️ **messages は一覧に残す**（2026-12-02 のレビュー）。ログインしていない時はチャンネルページだったが、ログインしている時は
+ *     メッセージの画面の可能性があり、確かめられていない。1.21.4 の自動移動の一覧にも入っていた。
+ *     間違えた時の害は、一覧に入れると「messages という名前のチャンネルを数えない」、入れないと「メッセージの画面を数え、戻るたびに数え直す」。
  *
  * ⚠️ 一覧に無いサイトのページが増えた時の害は「そのページをチャンネルとして数える＋戻った時に数え直す」。
  *    一覧に入れたチャンネルの害は「そのチャンネルを数えない・自動移動しない」。増えたら実際に開いて足す。
  */
 export const KICK_SITE_PATHS = new Set([
-    'browse', 'following', 'categories', 'category', 'search', 'subscriptions',
+    'browse', 'following', 'categories', 'category', 'search', 'subscriptions', 'messages',
     'dashboard', 'settings', 'drops', 'transactions', 'wallet', 'login',
     'leaderboards', 'events', 'help', 'kick-plus', 'partner', 'news-and-press',
     'community-guidelines', 'privacy-policy', 'terms-of-service', 'dmca-policy', 'cookie-policy', 'copyright-policy',

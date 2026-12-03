@@ -36,6 +36,10 @@ export function initThumbLoopState(host) {
     host._thumbInFlight = new Set(); // 取得中の番組（完了を待たずに次へ進むので、同じ番組を二重に走らせないための印）
     host._pendingGuards = new Set(); // _updateOneThumbnailAndWait の安全ガード（破棄時に一括で終わらせるため追跡）
     host._thumbTickBusy = false;
+    // まだ1枚も期限を配っていない（＝読み込み直後の一斉配布を待っている）か。
+    // 🔴 **表が空かどうかで推さないこと**（2026-12-02 のレビュー）。放送中0件でカードを全部消すようにしたので、
+    //    途中でも表が空になる。そこで「初回」と読むと、次に始まった番組のサムネを1周期遅らせていた。
+    host._thumbFirstAssignPending = true;
 }
 
 /**
@@ -44,9 +48,13 @@ export function initThumbLoopState(host) {
  */
 export function installThumbLoop(target) {
     for (const [name, fn] of Object.entries(thumbLoopMethods)) {
-        // 🔴 同じ名前が既にあれば止める（2026-12-02 のレビュー）。黙って上書きすると、ページの側に書いた同名のメソッドが
+        // 🔴 同じ名前が既にあれば入れずに知らせる（2026-12-02 のレビュー）。黙って上書きすると、ページの側に書いた同名のメソッドが
         //    効かないまま気付けない。ページごとに変えたい所は「口」で渡すこと（上の説明）。
-        if (name in target) throw new Error(`installThumbLoop: ${name} は既にある（ループのメソッドと同じ名前）`);
+        // ⚠️ 例外は投げない。読み込みの時に投げると、そのページのサイドバーが丸ごと出なくなる。検査（DJ-6）が本物の持ち主で確かめる。
+        if (name in target) {
+            console.error(`[thumbLoop] ${name} は既にある（ループのメソッドと同じ名前）。入れずに残す`);
+            continue;
+        }
         // 列挙しない・書き換えは許す（検査が持ち主ごとに差し替えて数えるため）
         Object.defineProperty(target, name, { value: fn, writable: true, configurable: true, enumerable: false });
     }
@@ -84,6 +92,8 @@ export const thumbLoopMethods = {
         }
         this._thumbDueAt.clear();
         this._thumbInFlight.clear();
+        // 張り直した時（bfcache 復帰など）は、また読み込み直後と同じに扱う
+        this._thumbFirstAssignPending = true;
         if (this._pendingGuards) {
             // 各待機を finish() で解決（ガードclear＋Promise resolve）＝await で宙吊りのフレーム
             // （detachedカード参照ごと）を解放する。単に clearTimeout だけだと未resolveでリークする。
@@ -125,9 +135,8 @@ export const thumbLoopMethods = {
         if (!this._thumbLoopRunning) return;
         const container = this._thumbContainer();
         if (!container) return;
-        // 表が空＝これは「読み込み直後の初回一斉配布」。途中で増えた新着カードとは扱いを分ける。
-        // （配りながら size を見ると、1件配った時点で判定が裏返ってしまう）
-        const initialAssignment = this._thumbDueAt.size === 0;
+        // 読み込み直後の初回一斉配布か（印で持つ・initThumbLoopState の説明）。途中で増えた新着カードとは扱いを分ける。
+        const initialAssignment = this._thumbFirstAssignPending;
         // 期限の配り方は2通りだけ。**機械的な位相分散はしない**（利用者判断・2026-08-01）。
         //
         //   ・読み込み直後の一斉配布 / 手動更新中 → `今 + 20秒`
@@ -149,6 +158,8 @@ export const thumbLoopMethods = {
             deferNew: deferred,
             cycleMsFor: (el) => this._thumbCycleMsFor(el),
         });
+        // 1枚でも配ったら、初回の一斉配布は済んだ
+        if (this._thumbDueAt.size > 0) this._thumbFirstAssignPending = false;
     },
 
     /**
@@ -168,6 +179,12 @@ export const thumbLoopMethods = {
             this._thumbLoopRunning = true;
         }
         this._resyncThumbSchedule();
+    },
+
+    /** 器の中から id のカードを探す（見つからなければ null）。 */
+    _thumbCardIn(container, id) {
+        for (const el of container.children) if (el && el.id === id) return el;
+        return null;
     },
 
     /**
@@ -193,8 +210,9 @@ export const thumbLoopMethods = {
      */
     _deferThumbsForManualUpdate() {
         const now = Date.now();
+        const container = this._thumbContainer();
         for (const id of Array.from(this._thumbDueAt.keys())) {
-            this._thumbDueAt.set(id, now + this._thumbCycleMsFor(id));
+            this._thumbDueAt.set(id, now + this._thumbCycleMsFor(container ? this._thumbCardIn(container, id) : null));
         }
         this._scheduleThumbTick(this._thumbNextDelayMs());
     },
@@ -256,7 +274,9 @@ export const thumbLoopMethods = {
             if (target === null) return;
 
             const container = this._thumbContainer();
-            const card = container ? document.getElementById(target) : null;
+            // 🔴 カードは**器の中から**探す（2026-12-02 のレビュー）。kick.com はサイドバーが body の後ろにあるので、
+            //    getElementById だとページに同じ id の要素があればそちらを拾い、毎回消して配り直す＝0ms で回り続けた。
+            const card = container ? this._thumbCardIn(container, target) : null;
             if (!container) { idled = true; return; } // コンテナごと消えている＝様子見
             if (!card || !container.contains(card)) { this._thumbDueAt.delete(target); return; }
 
@@ -282,7 +302,7 @@ export const thumbLoopMethods = {
                 // 「完了した時点」から次の期限を数え直す＝作業時間ぶん自然にドリフトする。
                 // カードが消えていたら期限も消す（復活時は _syncThumbDueAt が配り直す）。
                 if (this._thumbDueAt.has(target)) {
-                    this._thumbDueAt.set(target, Date.now() + this._thumbCycleMsFor(target));
+                    this._thumbDueAt.set(target, Date.now() + this._thumbCycleMsFor(card));
                 }
                 // 飛行中は選ばれないので、終わった時点で起床予定を取り直す
                 // （寝すぎ・起きすぎのどちらも防ぐ）。
@@ -326,9 +346,11 @@ export const thumbLoopMethods = {
             guard = setTimeout(finish, this._currentThumbCycleMs() * 2); // 画像や追撃がハングしても2×間隔で必ず前進
             if (this._pendingGuards) this._pendingGuards.add(entry);      // stop時に一括 finish するため追跡
             (async () => {
-                await this._fetchLiveThumbIfPendingYoung(id); // A1統合（空＆若い番組だけ詳細API追撃）
+                // A1統合（空＆若い番組だけ詳細API追撃）。返り値は持ち主が「更新でもそのまま使える」と判断した下ごしらえ
+                // （kick.com: 追撃しなかった時に読んだ保存データ）。無ければ undefined で、更新の側で読む。
+                const prepared = await this._fetchLiveThumbIfPendingYoung(id);
                 if (done) return;                              // 見張りが切れた・止められた後は更新しない
-                this._thumbUpdateOne(id, finish);              // 全プリロード settle でも finish
+                this._thumbUpdateOne(id, finish, prepared);    // 全プリロード settle でも finish
             })().catch(() => finish());
         });
     },

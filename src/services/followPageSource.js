@@ -180,9 +180,14 @@ async function fetchOnePage(offset) {
     }
     const json = await res.json()
     const data = json && json.data
+    // 🔴 **形が違う応答を「0件」にしないこと**（2026-12-02 のレビュー）。放送中0件でカードを消すようにしたので、
+    //    programs の配列が無い応答（メンテナンスの JSON・仕様変更）を0件と読むと、全部のカードが消える。失敗として扱う。
+    if (!data || !Array.isArray(data.programs)) {
+        throw new Error('follow api: programs がない応答')
+    }
     return {
-        programs: (data && Array.isArray(data.programs)) ? data.programs : [],
-        total: (data && typeof data.total === 'number') ? data.total : null,
+        programs: data.programs,
+        total: typeof data.total === 'number' ? data.total : null,
     }
 }
 
@@ -357,6 +362,10 @@ export async function fetchFollowedProgramsViaPage() {
                 if (id && !seen.has(id)) { seen.add(id); all.push(p) }
             }
             if (all.length >= total) break   // total まで取り切った
+        }
+        // 🔴 **件数（total）があるのに1件も取れなかったら失敗**（2026-12-02 のレビュー）。0件と読むと全部のカードが消える。
+        if (all.length === 0 && Number.isFinite(total) && total > 0) {
+            throw new Error(`follow api: total ${total} なのに番組が0件`)
         }
         // 🔴 **写像する前に来場者数を新しくする**（doc/09 項目CT）。一覧APIの watchCount は
         //    30〜45秒 遅く、しかも約60秒に1回しか動かない。live2 は15秒ごとに動く。

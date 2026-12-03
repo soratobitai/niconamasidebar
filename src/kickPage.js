@@ -208,6 +208,14 @@ function insertSidebar() {
     if (isRefreshing) setReloadButtonLoading(true)
 }
 
+/**
+ * storage の番組に、直近に取った Kick の番組を足す（Kick は storage に入れていない）。
+ * 🔴 サムネや順位へ渡す時は必ずこれを通す。足し忘れると Kick のサムネが更新されず、動くサムネのコマも貯まらない。
+ */
+function withKickPrograms(stored) {
+    return lastKickPrograms.length ? stored.concat(lastKickPrograms) : stored
+}
+
 /** いま適用されているサイドバー幅（px）。列数計算と body を寄せる量の両方がこれを使う。 */
 function currentWidth() {
     // 掴んでいる間は手の位置の幅（設定の幅はまだ変えない・離した時に決める）
@@ -385,7 +393,7 @@ function rerankInPlace() {
     const c = document.getElementById('liveProgramContainer')
     if (!c) return
     const stored = getProgramInfos() || []
-    reapplyRankAttributes(c, lastKickPrograms.length ? stored.concat(lastKickPrograms) : stored)
+    reapplyRankAttributes(c, withKickPrograms(stored))
     sortPrograms(c, options.programsSort)
 }
 
@@ -440,6 +448,13 @@ function startReconciler() {
         // SPA 対策も兼ねる。Kick は Next.js App Router なので、遷移で body 配下が
         // 作り替えられうる。サイドバーごと消えていたら差し込み直す。
         if (!document.getElementById(SIDEBAR_ROOT_ID)) {
+            // 🔴 掴んでいる最中に差し込み直されると、線ごと作り直されて離した知らせが届かないことがある。
+            //    掴んでいる状態を畳む（2026-12-02 のレビュー）。残すと幅が掴んだ時の値のまま固まり、開閉のアニメも止まったまま。
+            if (isDraggingLine || dragWidth !== null) {
+                isDraggingLine = false
+                dragWidth = null
+                document.documentElement.classList.remove('nns-kick-dragging')
+            }
             insertSidebar()
             // 🔴 **差し込み直したら動くサムネを張り直すこと。**
             //    ホバーのリスナーは `#liveProgramContainer` に付いており、SPA で作り直されると
@@ -729,7 +744,7 @@ function chaseNewNicoThumbs(ids, stored) {
             const patched = new Set(done.filter(Boolean))
             if (!patched.size) return
             const stored = getProgramInfos() || []
-            updateThumbnailsFromStorage(lastKickPrograms.length ? stored.concat(lastKickPrograms) : stored, { onlyIds: patched })
+            updateThumbnailsFromStorage(withKickPrograms(stored), { onlyIds: patched })
         })
         .catch(() => { /* 追撃の失敗で本体を止めない */ })
         .finally(() => { for (const id of targets) chasingThumbIds.delete(id) })
@@ -880,7 +895,7 @@ async function refreshProgramsInner(container, gen) {
     //    notifybox は最大100件しか返さないので、notifybox と storage だけで組むと、100件を超えた番組や
     //    notifybox に載らない番組が**その周期だけ消えて次の周期で戻る（点滅）**。前回のリストを土台にすれば
     //    消えず、新着は notifybox から足され、終わった番組は終了確認で外れる。
-    //    ⚠️ ニコ生ページは今も notifybox と storage だけで組む（同じ点滅の形が残っている・doc/09 項目DF）。
+    //    ニコ生ページも 2026-12-02 から同じ形（前回の一覧を土台にする・doc/09 項目DF）。
     const nicoFetched = nicoRes.ok ? nicoRes.programs : null
     const nicoBothFailed = !nicoFetched && !Array.isArray(notifyList)
     const nicoBase = nicoFetched || lastNicoPrograms
@@ -1085,8 +1100,9 @@ async function manualRefresh() {
     manualRefreshing = true
     // 全件を取り直すので、ループの期限を**始める時に1回だけ**先へ送る（共通のループ・ニコ生ページと同じ）。
     // ⚠️ 手動更新の間ずっと送り続けないこと。取得が遅い（最大60秒）と、その間サムネが1枚も更新されなくなる。
-    thumbHost._deferThumbsForManualUpdate()
     try {
+        // ⚠️ try の中で送ること。外で例外が出ると finally を通らず「手動更新中」の印が残り、以後ずっと新しいカードを後回しにする。
+        thumbHost._deferThumbsForManualUpdate()
         await refreshPrograms()
         // この更新で増えたカードは手動更新中として期限を先へ置かれる（共通のループの _syncThumbDueAt）。下でまとめて取る。
         thumbHost._syncThumbDueAt()
@@ -1105,7 +1121,7 @@ function refreshAllThumbsNow() {
     if (!isOpen || document.hidden) return
     if (!extensionAlive()) return
     const stored = getProgramInfos() || []
-    const infos = lastKickPrograms.length ? stored.concat(lastKickPrograms) : stored
+    const infos = withKickPrograms(stored)
     if (!infos.length) return
     updateThumbnailsFromStorage(infos, { force: true })
 }
@@ -1144,30 +1160,39 @@ const thumbHost = {
     _thumbIsAlive: () => extensionAlive(),
     _thumbIsManualUpdating: () => manualRefreshing,
     _thumbContainer: () => document.getElementById('liveProgramContainer'),
+    // 返り値は「1枚の更新でもそのまま使える保存データ」（共通のループが _thumbUpdateOne へ渡す）。
+    // 追撃しない時は、ここで読んだものをそのまま使う（1枚につき保存データを1回だけ読む）。
+    // 🔴 **追撃した時は返さない**（2026-12-02 のレビュー）。追撃は時間がかかりうるので、その間に保存データが新しくなる。
+    //    古い読み込みで更新すると、表示中のライブサムネを静止画へ戻すことがあった。更新の側で読み直す。
     _fetchLiveThumbIfPendingYoung: async (id) => {
-        const card = document.getElementById(id)
-        if (!card || card.getAttribute('data-service') === 'kick') return
+        const container = document.getElementById('liveProgramContainer')
+        const card = container ? thumbHost._thumbCardIn(container, id) : null
+        if (!card || card.getAttribute('data-service') === 'kick') return undefined
         const stored = getProgramInfos() || []
-        // 追撃しなかった（取れなかった）時は、この読み込みを1枚の更新でも使う（保存データを1枚につき2回読まない）。
-        // 取れた時は追撃が storage に書いたので、更新の側で読み直す。
-        if (await chaseOneNicoThumb(id, stored)) storedForThumb.delete(id)
-        else storedForThumb.set(id, stored)
+        if (!nicoThumbChaseNeeded(id, stored)) return stored
+        await chaseOneNicoThumb(id, stored)
+        return undefined
     },
-    _thumbUpdateOne: (id, onSettled) => {
-        const stored = storedForThumb.get(id) || getProgramInfos() || []
-        storedForThumb.delete(id)
-        const infos = lastKickPrograms.length ? stored.concat(lastKickPrograms) : stored
-        updateThumbnailsFromStorage(infos, { onlyIds: new Set([id]), onSettled })
+    _thumbUpdateOne: (id, onSettled, prepared) => {
+        const stored = prepared || getProgramInfos() || []
+        updateThumbnailsFromStorage(withKickPrograms(stored), { onlyIds: new Set([id]), onSettled })
     },
 }
-// 追撃の前に読んだ保存データを、同じ1枚の更新へ渡す受け渡し（id → programInfos）。1枚ごとに使ったら消す。
-const storedForThumb = new Map()
 initThumbLoopState(thumbHost)
 installThumbLoop(thumbHost)
 
 function startThumbLoop() {
     if (!extensionAlive()) return // 無効化された後は張らない（起動の await の間に無効化されると、後始末の後にここへ来る）
     thumbHost.startThumbnailLoop()
+}
+
+/**
+ * 1番組ぶんの追撃が要るか（同じ番組を追撃中でなく、部品の判定 needsLiveThumbChase が要ると言う）。
+ * ⚠️ 全番組の Map は作らない。1枚ごとに呼ばれるので、その番組だけ探す。
+ */
+function nicoThumbChaseNeeded(id, stored) {
+    if (chasingThumbIds.has(id)) return false
+    return needsLiveThumbChase(stored.find((p) => p && p.id === `lv${id}`), Date.now())
 }
 
 /**
@@ -1178,9 +1203,7 @@ function startThumbLoop() {
  * @returns {Promise<boolean>} 追撃して取れたら true
  */
 async function chaseOneNicoThumb(id, stored) {
-    if (chasingThumbIds.has(id)) return false
-    const info = stored.find((p) => p && p.id === `lv${id}`)
-    if (!needsLiveThumbChase(info, Date.now())) return false
+    if (!nicoThumbChaseNeeded(id, stored)) return false
     chasingThumbIds.add(id)
     try {
         return !!(await chaseLiveThumbIfYoung(id, fetchProgramDetailViaSw))

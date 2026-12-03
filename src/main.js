@@ -21,7 +21,7 @@ import { setAnimatedThumbnailEnabled, teardownAnimatedThumbnails, ingestAnimated
 // フォロー中ページ・スクレイプ方式（番組詳細の一括取得）。
 import './services/followPageSource.js'
 import { nicoPageImageProxy } from './services/kickSource.js'
-import { onExtensionInvalidated } from './utils/extensionAlive.js'
+import { onExtensionInvalidated, checkExtensionAlive } from './utils/extensionAlive.js'
 import { setupPermNotice } from './ui/permNotice.js'
 
 // アプリケーション状態を管理するインスタンス
@@ -405,6 +405,9 @@ const cleanup = () => {
     if (updateManager) updateManager.destroySidebarLoop();
 
     // AppStateで全てのリソースをクリーンアップ
+    // 自動移動の見張りは stopWatcher で止める（待ちの途中の続きも止まる・AutoNextManager の世代）。
+    // ⚠️ appState.cleanup の直接停止だけだと、終了を見てリストを待っている途中の続きが移動を始めうる。
+    if (autoNextManager) autoNextManager.stopWatcher();
     appState.cleanup();
 
     // イベントハンドラーの削除
@@ -432,6 +435,9 @@ const cleanup = () => {
 //    verify:loop が「閉パスが autoNext に触っていないこと」を機械で見ている。
 async function handleSidebarOpenStateChange(open) {
     if (open) {
+        // 拡張が無効化された後は、ループを張り直さず取り直しもしない（2026-12-02 のレビュー）。
+        // 以前は開くたびに、後始末で止めたループを張り直し、リストと全部のサムネを取っていた。
+        if (!checkExtensionAlive()) return;
         // 更新ループ2本はどちらも常設なので「開始」は不要。閉じている間は各 tick が
         // isOpen を見て素通りしている。開いた時点から1周期後になるよう位相だけ置き直す。
         resetSidebarSchedule();
