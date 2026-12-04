@@ -178,6 +178,10 @@
 | `render/sidebar.js` | 番組カードDOM生成・サムネ更新（コンテナ内全img対象）・サイドバー枠HTML・並べ替えFLIP | `makeProgramElement`, `calculateActivePoint`, `updateThumbnailsFromStorage`, `sortProgramsByActivePoint`, `flipReorder`, `buildSidebarShell`, `resolveLiveThumbnailBaseUrl`（provider別のライブサムネURL選定＝`computeNext`/`animatedThumbnail` 共用の純関数。※`handleThumbnailError` は内部関数、`makeProgramElement` から配線。旧 IntersectionObserver 可視限定は撤去済み） |
 | `ui/layout.js` | 視聴ページ本体側の幅調整・サイドバー幅→カラム数計算 | `adjustWatchPageChild`, `setProgramContainerWidth` |
 | `ui/sidebarControl.js` | サイドバー開閉・幅ドラッグ・root幅追従 | `createSidebarControl` |
+| `ui/sidebarWidth.js` | サイドバーの幅の上下限と、離した時に残す幅の判断（両ページ共通・doc/09 項目DJ-7・8） | `maxSidebarWidth`, `clampSidebarWidth`, `draggedWidthToKeep`, `PAGE_MIN_WIDTH` |
+| `ui/lineDrag.js` | 境目のドラッグ（pointer capture・動いたかを返す。両ページ共通） | `attachLineDrag` |
+| `utils/kickChannel.js` | kick.com のチャンネルの判定（自動移動とよく見る順で共通・doc/09 項目DK） | `KICK_SITE_PATHS`, `kickChannelSlugOf`, `kickChannelContextOf` |
+| `services/thumbLoop.js` | サムネ更新の常設ループ（両ページで1つ・doc/09 項目DJ）。期限の計算は `services/thumbSchedule.js` | `initThumbLoopState`, `installThumbLoop`, `thumbLoopMethods` |
 | `handlers/optionsHandler.js` | オプションフォームの初期反映・変更保存・ソート即時反映 | `setupOptionsHandler` |
 | `render/animatedThumbnail.js` 🧪 | 動くサムネ（実験・ホバー中のみ）。CORS＋canvas知覚ハッシュで重複排除しblobリングバッファに保持、ホバーで巡回表示 | `setAnimatedThumbnailEnabled`, `teardownAnimatedThumbnails` |
 | `services/animFrameStore.js` 🧪 | 動くサムネのフレーム永続化（IndexedDB, blob保存, TTL/件数掃除）。リロード/番組移動をまたいで復元 | `saveFrames`, `loadFrames`, `cleanupFrames` |
@@ -223,7 +227,8 @@ storage.js          ─> config/constants.js (maxSaveProgramInfos), utils/error.
 status.js           ─> （import なし。DOM のみ）
 sidebar.js          ─> config/constants.js (thumbnail* TTL)
 ui/layout.js        ─> （import なし。DOM/localStorage のみ）
-ui/sidebarControl.js─> config/constants.js (sidebarMinWidth), services/storage.js (setIsOpenSidebar/setSidebarWidth)
+ui/sidebarControl.js─> config/constants.js (nicoContentGap), services/storage.js (setIsOpenSidebar/setSidebarWidth), ui/sidebarWidth.js, ui/lineDrag.js, ui/placement.js
+ui/sidebarWidth.js  ─> config/constants.js (sidebarMinWidth)
 handlers/optionsHandler.js ─> services/storage.js (saveOptions)
 utils/sorting.js    ─> render/sidebar.js (sortProgramsByActivePoint)
 LoadingManager.js   ─> （import なし。AppState はコンストラクタ注入）

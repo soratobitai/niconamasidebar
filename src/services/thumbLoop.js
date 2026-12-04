@@ -14,8 +14,9 @@
  *   _thumbIsAlive()             … 拡張が生きているか（死んでいたら張り直さない）
  *   _thumbIsManualUpdating()    … 手動更新（全件の取り直し）の最中か（新しいカードの期限を先へ置く）
  *   _thumbContainer()           … カードの器（#liveProgramContainer）
- *   _fetchLiveThumbIfPendingYoung(id) … 1枚を更新する前の追撃（若くてライブサムネが空のニコ生の番組）
- *   _thumbUpdateOne(id, onSettled)    … 1枚の更新（読み込みが落ち着いたら onSettled）
+ *   _fetchLiveThumbIfPendingYoung(id) … 1枚を更新する前の追撃（若くてライブサムネが空のニコ生の番組）。
+ *                                       返り値（下ごしらえ）はそのまま _thumbUpdateOne の prepared へ渡る
+ *   _thumbUpdateOne(id, onSettled, prepared) … 1枚の更新（読み込みが落ち着いたら onSettled）
  * ニコ生ページは UpdateManager が持ち主。kick.com は kickPage.js の thumbHost が持ち主。
  *
  * ⚠️ メソッドの名前は UpdateManager にあった時のまま（検査が名前で触っている）。説明の中の performManualUpdate は
@@ -68,7 +69,8 @@ export const thumbLoopMethods = {
      * 番組ごとに「次に更新してよい時刻」を持ち、更新が完了してからその時刻を20秒先へ置き直す。
      * 周期＝20秒＋その回の作業時間になり、作業時間が毎回わずかに違うため時間とともに位相がばらける
      * （自然ドリフト）。**タイマーは1本**で、ドリフトは期限の持ち方だけで表現している。
-     * ※読み込み時の一斉更新は performManualUpdate が担う。ここは以後の更新を受け持つ。
+     * ※読み込み時の一斉更新は、ニコ生ページは performManualUpdate が担う。kick.com は起動時に一覧だけ取り、
+     *   カードを作る時に新しい絵を読む（ニコ生はキャッシュよけ付き・Kick の画像は max-age=10・doc/09 項目DG）。ここは以後の更新を受け持つ。
      */
     startThumbnailLoop() {
         // 二重開始は _thumbLoopTimer では判定できない（tick 実行中は null になるため）。専用フラグで判定する。
@@ -111,16 +113,13 @@ export const thumbLoopMethods = {
      * ⚠️ スケジューラ本体（`_thumbNextDelayMs` / `_thumbTick`）には手を入れないこと。
      *    「いちばん早い期限まで寝る」という作りなので、**期限を配る側だけ**を変えれば
      *    番組ごとに違う周期が自然に成立する。
-     * ⚠️ **要素を持っているなら要素を渡すこと。** id しか無い場所（tick の完了時）のために
-     *    引き直しにも対応しているが、`getElementById` の戻り値が要素である前提に寄りかからない。
-     *    ここで `getAttribute` を無条件に呼んで verify:loop を落としたことがある（2026-08-04）。
-     * @param {string|HTMLElement} idOrEl カードのDOM id、または要素そのもの
+     * ⚠️ **要素を渡すこと（id で引き直さない）。** ページ全体の `getElementById` は、kick.com では器の外の
+     *    同じ id の要素を拾う（5回目のレビュー 9）。器の中から探すのは `_thumbCardIn`。
+     *    要素が無い（null）時はニコ生の周期になる。
+     * @param {HTMLElement|null} el カードの要素
      */
-    _thumbCycleMsFor(idOrEl) {
-        const el = (idOrEl && typeof idOrEl === 'object')
-            ? idOrEl
-            : (idOrEl ? document.getElementById(idOrEl) : null);
-        // 周期の決め方は kick.com と同じ1関数（doc/09 項目DJ-6）。
+    _thumbCycleMsFor(el) {
+        // 周期の決め方は thumbSchedule.js の1関数（doc/09 項目DJ-6）。
         return thumbCycleMsFor(el, this._currentThumbCycleMs());
     },
 
@@ -140,7 +139,8 @@ export const thumbLoopMethods = {
         // 期限の配り方は2通りだけ。**機械的な位相分散はしない**（利用者判断・2026-08-01）。
         //
         //   ・読み込み直後の一斉配布 / 手動更新中 → `今 + 20秒`
-        //     この2つの場面では performManualUpdate が全カードをまとめて取得済み。
+        //     この2つの場面では、全カードの絵を取り終えている（ニコ生ページは performManualUpdate・kick.com の手動更新は
+        //     manualRefresh が全件を取り直す。kick.com の起動時はカードを作る時に新しい絵を読む）。
         //     ここで「今すぐ」を配ると、同じ <img> に2本目の取得が重なる（新規カードは
         //     dataset.lastSuccessAt/key が未設定なので TTL ガードが素通りする）。
         //   ・途中で増えた新着カード → `今すぐ`
@@ -151,7 +151,7 @@ export const thumbLoopMethods = {
         // という前提の細工だった。実際の重さは回線ではなく相手の応答待ちで、重ねても問題ない
         // （doc/09 項目BD）。ズレは「各番組の取得が終わってから20秒」で自然に生まれる。
         const deferred = initialAssignment || this._thumbIsManualUpdating();
-        // 配り方・消えた番組の期限の解放は kick.com と同じ1関数（doc/09 項目DJ-6）。
+        // 配り方・消えた番組の期限の解放は thumbSchedule.js の1関数（doc/09 項目DJ-6）。
         // 要素をそのまま渡す（引き直さない）。
         syncThumbDueTable(this._thumbDueAt, container.children, {
             now: Date.now(),
@@ -204,7 +204,7 @@ export const thumbLoopMethods = {
      *    閉じている間はループが素通りするので、期限は過ぎたまま残る。開くと `_refreshThumbSchedule` が
      *    「いちばん早い期限まで」＝0ms で起こし、過ぎたカードをループが1枚ずつ取る。その直後に手動更新が
      *    全件を取り直す。更新ボタンでも、手動更新の間に期限が来たカードは同じことになる。
-     *    kick.com も同じ考え方（手動更新の最中は期限を先へ置く・doc/09 項目DJ の3回目のレビュー 9）。
+     *    kick.com の手動更新（manualRefresh）も、これを始める時に1回だけ呼ぶ。
      * ⚠️ 取得中の番組は、取り終えた時点で期限が「今＋周期」に置き直されるので触らなくてよい。
      * ⚠️ 手動更新が取り直せなかった時（背景タブなど）は、1周期後にループが取る（取りこぼしはしない）。
      */
@@ -230,7 +230,7 @@ export const thumbLoopMethods = {
      * 対象が無ければ1周期後に様子を見に来る（暴走しない）。
      */
     _thumbNextDelayMs() {
-        // 🔴 取得中の番組を数に入れない（0ms 再起床の無限ループ・doc/09 R-1）。中身は kick.com と同じ1関数。
+        // 🔴 取得中の番組を数に入れない（0ms 再起床の無限ループ・doc/09 R-1）。中身は thumbSchedule.js の1関数。
         return thumbNextDelayMs(this._thumbDueAt, this._thumbInFlight, Date.now(), this._currentThumbCycleMs());
     },
 
@@ -264,12 +264,13 @@ export const thumbLoopMethods = {
             // 閉じている間は更新しない（旧実装の stopThumbnailUpdate 相当。ループは生かしたまま素通り）
             if (!this._isSidebarOpen()) { idled = true; return; }
             // 背景タブは rAF が止まり onSettled が来ない＝更新しても1枚も反映できない。
-            // ガード40秒の空回しを避けるため素通りする。前景復帰後の一斉更新は performManualUpdate が担う。
+            // ガード40秒の空回しを避けるため素通りする。⚠️ 表に戻った時に起こす処理は無い（両ページとも）。
+            // 期限の過ぎたカードは、次の起床（素通りした周は1周期後）でループが取る。
             if (this._isBackgroundTab()) { idled = true; return; }
 
             this._syncThumbDueAt(); // カードの増減を期限表へ反映
 
-            // 期限が来ているもののうち、いちばん古いものを1件選ぶ（取得中の番組は選ばない。kick.com と同じ1関数）
+            // 期限が来ているもののうち、いちばん古いものを1件選ぶ（取得中の番組は選ばない。thumbSchedule.js の1関数）
             const target = pickDueThumb(this._thumbDueAt, this._thumbInFlight, Date.now());
             if (target === null) return;
 

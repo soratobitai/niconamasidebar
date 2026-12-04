@@ -74,7 +74,7 @@
 
 | セレクタ | 役割 |
 |---------|------|
-| `#auto_next_modal` | 画面中央のオーバーレイ（既定 `display:none`, `z-index:10001`） |
+| `#auto_next_modal` | 画面中央のオーバーレイ（既定 `display:none`, `z-index:10001`。「重ねる」時と kick.com は 2147483002＝サイドバー 2147483000・ライン 2147483001 より上。doc/09 項目DJ-17） |
 | `#auto_next_modal.show` | 表示（`display:flex`） |
 | `.backdrop` | 半透明の暗幕 |
 | `.dialog` | 白いダイアログ（最大350px） |

@@ -512,9 +512,11 @@ async function r1(cards = 4, cycleSec = 2, workMs = 200) {
 
     // 世代トークンが消えていること（構造の保証）
     const { readFileSync } = await import('fs')
+    // ループは services/thumbLoop.js へ移した（2026-12-02）。両方を見る（UpdateManager だけ見ていると何も確かめていない）。
     const src = readFileSync(new URL('../src/managers/UpdateManager.js', import.meta.url), 'utf8')
+        + readFileSync(new URL('../src/services/thumbLoop.js', import.meta.url), 'utf8')
     check('R-1 サムネ側の世代トークン・番組ごとタイマーが消えている',
-        !/_thumbGen|_thumbTimers|_scheduleThumbCycle/.test(src),
+        /_thumbLoopTimer/.test(src) && !/_thumbGen|_thumbTimers|_scheduleThumbCycle/.test(src),
         '_thumbGen / _thumbTimers / _scheduleThumbCycle の残存なし')
 }
 
@@ -1877,8 +1879,8 @@ async function programEndConfirmation() {
 
     // ⑪ 🔴 **全員404は信じない。** id の作り方やAPIのパスが変わると全部が揃って404になる。
     //    それを「全部終わった」と読むと**カードが一斉に消える**。失敗の方向は非対称なので疑う側へ倒す。
-    //    ⚠️ **生き残る番組を1つ残すこと。** 全部消すと `combined.length === 0` の分岐
-    //       （放送中0件の周期は既存DOMを維持する）に入り、**ガードを壊しても同じ結果になる**。
+    //    ⚠️ **生き残る番組を1つ残すこと。** 全部消すと「放送中0件」の周期になり（今は全部のカードを外す・項目DJ-9）、
+    //       **ガードを壊しても同じ結果になる**。
     //       2026-08-17 に実際この形で書いてしまい、ガードを外しても鳴らなかった。
     h.state.followPrograms = [prog(840, 60), prog(841, 40), prog(842, 20), prog(843, 10), prog(844, 5)]
     h.state.notifyRows = [row(840), row(841), row(842), row(843), row(844)]
@@ -1893,8 +1895,8 @@ async function programEndConfirmation() {
 
     // ⑪-2 ただし**3件未満では判定しない**。1〜2件だけ終わって消えるのは普通に起きるので、
     //      ここで疑うと「終わった番組が消えない」を作り込むことになる。
-    //      ⚠️ **生き残る番組を1つ残すこと。** 全部消すと `combined.length === 0` の分岐
-    //         （放送中0件の周期は既存DOMを維持する）に入り、消えたかどうかを判定できない。
+    //      ⚠️ **生き残る番組を1つ残すこと。** 全部消すと「放送中0件」の周期になり（今は全部のカードを外す・項目DJ-9）、
+    //         ガードで消えたのか0件で消えたのかを判定できない。
     h.state.followPrograms = [prog(850, 60), prog(851, 30), prog(852, 10)]
     h.state.notifyRows = [row(850), row(851), row(852)]
     h.state.notFoundIds = new Set()
@@ -3389,7 +3391,12 @@ async function r5() {
         rawCount(/appState\.isLoading\(\)/g) === 1, `${rawCount(/appState\.isLoading\(\)/g)} 箇所`)
 
     // --- 表のとおりか ---
-    const sidebarTick = body('async _sidebarTick()', 'async _thumbTick()')
+    // ⚠️ 終わりは「次のメソッド」（2026-12-04 のレビュー）。以前の終わり（async _thumbTick()）はループを thumbLoop.js へ移した時に
+    //    UpdateManager から無くなり、固定幅（2500字）に落ちて performManualUpdate の頭まで読んでいた。
+    const sidebarTick = body('async _sidebarTick()', 'async performManualUpdate()')
+    check('R-5 （空振り防止）リスト更新の tick を次のメソッドの手前で切り出せている',
+        um.indexOf('async performManualUpdate()') > um.indexOf('async _sidebarTick()') && sidebarTick.length > 300
+        && !/performManualUpdate/.test(sidebarTick.replace('async _sidebarTick()', '')), `${sidebarTick.length} 文字`)
     // 2026-12-02: サムネのループは services/thumbLoop.js の1つ（kick.com と共通）へ移した。tick はそちらを見る。
     const loopR5 = readFileSync(new URL('../src/services/thumbLoop.js', import.meta.url), 'utf8')
     const thumbTick = loopR5.slice(loopR5.indexOf('async _thumbTick()'), loopR5.indexOf('_updateOneThumbnailAndWait(id) {'))
@@ -4309,7 +4316,8 @@ async function pageParityGroup() {
         && /\}\)\(\)\.catch\(\(\) => finish\(\)\)/.test(loopOne),
         '追撃を見張りの外で待つと、返らない時にそのカードが「取得中」のまま止まる（まとめる時に一度抜けた・レビュー）')
     check('DJ-6 共通のループは、ページごとに違う所を口からだけ読む（ページの名前を持たない）',
-        !/checkExtensionAlive|isPerformingManualUpdate|manualRefreshing|getElementById\('liveProgramContainer'\)|updateThumbnail\(|updateThumbnailsFromStorage/.test(loopSrc))
+        !/checkExtensionAlive|isPerformingManualUpdate|manualRefreshing|getElementById|updateThumbnail\(|updateThumbnailsFromStorage/.test(loopSrc),
+        'getElementById も使わない（カードは器の中から _thumbCardIn で探す。ページ全体だと kick.com で器の外の同じ id を拾う）')
     // kick.com と同じ形の持ち主（矢印関数の口を持つただのオブジェクト）で、共通のループを実際に動かす。
     // 確かめること: 1回に1件ずつ・Kick のカードは周期が違う・手動更新の時は期限を送って二重に取らない・
     //   画像や追撃が固まっても2周期で先へ進む・止めた後は取りに行かない・止めたら固まった待ちを終わらせる
@@ -4459,6 +4467,14 @@ async function pageParityGroup() {
         // ⚠️ 共通のループはオブジェクトの中のメソッドなので fnBody（列0 の閉じ括弧まで）では切れない。次のメソッドの頭で切る
         && !/_deferThumbsForManualUpdate|_thumbDueAt\.set/.test(loopSrc.slice(loopSrc.indexOf('_syncThumbDueAt() {'), loopSrc.indexOf('_refreshThumbSchedule() {'))),
         '4回目のレビュー')
+    {
+        const ts2 = await import('../src/services/thumbSchedule.js')
+        const mk2 = (id) => ({ id, getAttribute: () => null })
+        const due2 = new Map([['old', 5000]])
+        ts2.syncThumbDueTable(due2, [mk2('old'), mk2('new')], { now: 1000, deferNew: true, cycleMsFor: () => 20000 })
+        check('DJ-6 🔴 手動更新中の組み直しは新しいカードだけ先へ置き、前からあるカードの期限は動かさない（部品の動き）',
+            due2.get('old') === 5000 && due2.get('new') === 21000, JSON.stringify([...due2]))
+    }
     check('DJ-6 🔴 kick.com の手動更新は重ねない（後の分が先に終わって印を下ろし、全件を2回取っていた）',
         /if \(manualRefreshing\) return\s*\n\s*manualRefreshing = true/.test(manualK))
     check('DJ-10 🔴 kick.com の手動更新・全件の取り直しは、拡張が無効化された後は何もしない',
@@ -4693,16 +4709,25 @@ async function pageParityGroup() {
             && /if \(page === 0 && typeof json\.data\.total === 'number' && json\.data\.total > 0\) return \{ ok: false, reason: 'parse' \}/.test(sw),
             '放送中0件でカードを消すので、0件と読み違えると全部のカードが消える（5回目のレビュー）')
     }
+    const fetchNicoBody = fnBody(kpc, 'async function fetchNicoPrograms()')
+    check('DJ 7回目 🔴 kick.com はフォローAPIの途中のページの失敗（partial）を失敗として扱う（ニコ生ページと同じ・前回の一覧を土台にする）',
+        fetchNicoBody.indexOf("if (res.partial) return { ok: false, programs: [], reason: 'partial' }") >= 0
+        && fetchNicoBody.indexOf('if (res.partial)') < fetchNicoBody.indexOf('applyLiveStatistics('),
+        '途中までの一覧をそのまま使うと、後ろのページの番組がその周期だけ消えていた')
+    check('DJ 7回目 kick.com はフォローAPIの失敗の理由を捨てない（両方失敗した時にログインの案内を出し分ける）',
+        /return \{ ok: false, programs: \[\], reason: res && res\.reason \}/.test(fetchNicoBody))
+    check('DJ 7回目 kick.com の手動更新は、描いた直後の組み直しに任せて自分で組み直さない（使われていなかった呼び出し）',
+        !/_syncThumbDueAt/.test(fnBody(kpc, 'async function manualRefresh()')))
     const refreshBody = fnBody(kpc, 'async function refreshPrograms()')
-    check('DJ-12 🔴 kick.com: 連携を切った後の古い写しは一覧を取らない（入れ直した後、新しい写しの器へ古い状態で描いていた）',
+    check('DJ 6回目 🔴 kick.com: 連携を切った後の古い写しは一覧を取らない（入れ直した後、新しい写しの器へ古い状態で描いていた）',
         refreshBody.indexOf('if (!isActive) return') >= 0
         && refreshBody.indexOf('if (!isActive) return') < refreshBody.indexOf('isRefreshing = true'))
-    check('DJ-12 kick.com: 連携を切った後の古い写しは並べ直さない',
+    check('DJ 6回目 kick.com: 連携を切った後の古い写しは並べ直さない',
         /^\s*if \(!isActive\) return/.test(fnBody(kpc, 'function rerankInPlace()').split('\n')[1] || ''))
     const chaseNewBody = fnBody(kpc, 'function chaseNewNicoThumbs(ids, stored)')
-    check('DJ-12 kick.com: 裏タブでも新着の追撃の後に描く（描かないと表に戻ってから最大20秒アイコンのまま）',
+    check('DJ 6回目 kick.com: 裏タブでも新着の追撃の後に描く（描かないと表に戻ってから最大20秒アイコンのまま）',
         chaseNewBody.indexOf('updateThumbnailsFromStorage(') >= 0 && !/document\.hidden/.test(chaseNewBody))
-    check('DJ-12 🔴 kick.com: 撤収した時は取得の途中の結果を捨てる（入れ直した後、新しい写しの器へ古い写しが描いていた）',
+    check('DJ 6回目 🔴 kick.com: 撤収した時は取得の途中の結果を捨てる（入れ直した後、新しい写しの器へ古い写しが描いていた）',
         /^function teardown\(\) \{\s*\n\s*refreshGen\+\+/.test(fnBody(kpc, 'function teardown()')))
     check('DJ-8 kick.com は掴んでいる最中に差し込み直されたら、掴んでいる状態を畳む（幅が固まらない）',
         /if \(isDraggingLine \|\| dragWidth !== null\) \{\s*\n\s*isDraggingLine = false\s*\n\s*dragWidth = null/.test(fnBody(kpc, 'function startReconciler()')))
@@ -5033,9 +5058,10 @@ async function watchCountGroup() {
         check(`WC 🔴 サイトのページは数えない: /${p}`, currentOwnerKeyOnKickPage('https://kick.com/' + p) === '',
             currentOwnerKeyOnKickPage('https://kick.com/' + p))
     }
-    // 実際に開くとチャンネルページになる名前（その名前のチャンネルがある）は数える
+    // messages は、ログインしていない時はチャンネルページだが、ログインしている時が確かめられていないのでサイトのページ扱い（数えない）
     check('WC messages はサイトのページとして扱う（ログインしている時はメッセージの画面かもしれない・1.21.4 と同じ）',
         currentOwnerKeyOnKickPage('https://kick.com/messages') === '')
+    // 実際に開くとチャンネルページになる名前（その名前のチャンネルがある）は数える
     for (const p of ['clips', 'about', 'videos', 'store']) {
         check(`WC チャンネルページになる名前は数える: /${p}`, currentOwnerKeyOnKickPage('https://kick.com/' + p) === 'kick:' + p)
     }

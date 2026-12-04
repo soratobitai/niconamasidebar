@@ -216,10 +216,10 @@ watch ページ上の「**番組終了ガイド**」を検知して自動移動�
 | `destroySidebarLoop()` | 常設ループを止める（`cleanup` ＝ページ離脱時のみ）。**「閉じたら止める」には使わない**。完全な片道にはせず `resetSidebarSchedule` から再武装できる（bfcache 復帰・遷移キャンセルでページが生き残る場合があるため） |
 | `resetSidebarSchedule()` | 次回取得の期限を「今から1周期後」に置き直すだけ（旧 `restartSidebarUpdate` 相当）。ループは作らない。呼ばれるのは**サイドバーを開いた時／手動更新の完了後／更新間隔の変更時**の3箇所で、いずれも `isOpen` ガード付き |
 | `_sidebarTick()` | ループ1回ぶん。毎回 `isOpen` → 期限（`_sidebarNextDueAt`） → `isLoading()` の順で判定して素通りする。**裏タブ判定は無い**（655df9c の意図的決定。`document.hidden` を見るのはサムネ側だけ）。取得したら**自分が始めたセッションだけ**を `finishSessionWithMinDuration(1000, sessionId)` で閉じる。`finally` で必ず次を張るのでループが死ぬ経路は destroy だけ。周期は「この回が終わった時点＋1周期」＝旧の自己再帰と同じく **interval＋作業時間**。**サムネの全件同時更新は呼ばない**（一斉感を無くすため。反映は各番組の自己連鎖サイクル任せ。新規/削除カードは `updateSidebar` 末尾の `_refreshThumbSchedule` が拾う） |
-| `performManualUpdate()` ★ | 手動更新（初回ロード・更新ボタン・タブ復帰・再オープン**共通**）。`updateSidebar()`→`updateThumbnail(true)`→最低1秒ローディング→（開いていれば）`resetSidebarSchedule()`。詳細は毎回スクレイプで全件更新されるためTTLや「軽量/しっかり」の区別は無い。**多重防止**：冒頭 `isPerformingManualUpdate` in-flight ガードで、開閉/タブ復帰/自動移動が重なった時の二重取得を直列化。拡張が無効化された後は何もしない。リストの取得は `_manualListWaitMs`（60秒・kick.com と同じ）で見捨てて先へ進む |
+| `performManualUpdate()` ★ | 手動更新（サイドバーを開いた時＝読み込み時に開く場合を含む・更新ボタンで**共通**。⚠️ タブ復帰では呼ばれない）。`updateSidebar()`→`updateThumbnail(true)`→最低1秒ローディング→（開いていれば）`resetSidebarSchedule()`。詳細は毎回スクレイプで全件更新されるためTTLや「軽量/しっかり」の区別は無い。**多重防止**：冒頭 `isPerformingManualUpdate` in-flight ガードで、開閉と更新ボタンが重なった時の二重取得を直列化。拡張が無効化された後は何もしない。リストの取得は `_manualListWaitMs`（60秒・kick.com と同じ）で見捨てて先へ進む |
 | `updateSidebar()` | リスト＋詳細を取得して描画。**開始したローディングセッションIDを返す**（呼び出し元が自分のぶんだけ閉じられるように）。既に別のセッションが動いている時は**新しく立てず相乗りし `null` を返す** — `startSession` は前セッションを finish せず上書きするため、素直に立てると持ち主からロックを奪い、それを閉じると持ち主がまだ走っているのに `isLoading()` が false へ落ちる |
 | `_refreshDetailsViaScrape()` | `fetchFollowedProgramsViaPage()`（メソッド名は据え置き。実体はスクレイプではなくJSON API）→ 成功時のみ `upsertProgramInfos` で storage へ全件書き戻し。失敗時は何もしない＝その周は詳細が古いまま（**フォールバック無し**） |
-| `updateSidebar()` ★★ | ①セッション開始（動いていれば相乗り）②**描画世代を採番**（`++_renderGen`）③`Promise.all([fetchLivePrograms(100), _refreshDetailsViaScrape()])` ④**世代チェック** — 後発の取得が既に描画済みなら**ここで降りる**（項目AP）⑤`_mergeSources` で和集合 → `_orderByBeginAtDesc` で `beginAt` 降順 ⑥既存カードは**その場更新**（`applyProgramInfoToCard`＝タイトル/リンク/配信者名/アイコン/`data-src`＋`active-point`/`data-api-index`）、新規は `makeProgramElement` ⑦**構造が変わった時だけ**（追加・削除・`_sortOrderChanged`）`flipReorder` のコールバック内でフラグメントを組んで `replaceChildren` →ソート ⑧カラム幅→番組数→`_refreshThumbSchedule()`。番組ごとに try/catch で1件失敗しても全体は描画。**両方**失敗時と和集合が空の時は既存DOM維持 |
+| `updateSidebar()` ★★ | ①セッション開始（動いていれば相乗り）②**描画世代を採番**（`++_renderGen`）③`Promise.all([fetchLivePrograms(100), _refreshDetailsViaScrape()])` ④**世代チェック** — 後発の取得が既に描画済みなら**ここで降りる**（項目AP）⑤`_mergeSources` で和集合 → `_orderByBeginAtDesc` で `beginAt` 降順 ⑥既存カードは**その場更新**（`applyProgramInfoToCard`＝タイトル/リンク/配信者名/アイコン/`data-src`＋`active-point`/`data-api-index`）、新規は `makeProgramElement` ⑦**構造が変わった時だけ**（追加・削除・`_sortOrderChanged`）`flipReorder` のコールバック内でフラグメントを組んで `replaceChildren` →ソート ⑧カラム幅→番組数→`_refreshThumbSchedule()`。番組ごとに try/catch で1件失敗しても全体は描画。**両方**失敗時は前回を据え置く（既存DOM維持）。和集合が空（取得成功・放送中0件）ならカードを全部外す（項目DJ-9） |
 | `updateThumbnail(force, onComplete, onlyIds, onSettled)` | 挿入中(`isInserting`)なら**1回だけ警告を出して**即完了扱い（🔴 現状**到達不能**。差し替え区間は同期なので観測できない。到達したら描画が非同期化された印＝項目AL）→ `getProgramInfos()`→ `updateThumbnailsFromStorage` に委譲。`onlyIds` 指定時はその番組だけ更新（常設ループの1件更新）、未指定なら全件（読み込み時の一斉更新）。`onSettled` は画像の読み込み完了(settle)で発火し、各番組サイクルが「作業完了後に次の20秒を張る」ために使う |
 | `sortProgramsInContainer(container)` | `sortPrograms(container, options.programsSort)`（詳細が揃っているので設定どおりのソートを最初から適用） |
 | `_sortOrderChanged(container)`（内部） | 今のDOM順が、あるべき順と食い違うか（＝並べ替えが要るか）を**DOMを触らずに**判定。比較器は `utils/programOrder.js` の `orderComparator` を使う。🔴 **ここに比較器を書き直さないこと**（実際の並べ替えと食い違うと、全カードが毎周期スライドするか、必要な並べ替えが永久にスキップされる） |
@@ -319,11 +319,34 @@ watch ページ上の「**番組終了ガイド**」を検知して自動移動�
 
 | 返り関数 | 説明 |
 |---------|------|
-| `setRootWidth()` | `#root` の幅を `innerWidth - sidebar幅 - 20` に設定（RAFで実幅確定後に） |
-| `openSidebar()` | 最小幅補正の上、sidebar/container 幅を設定、矢印/カーソルクラス付与、`setRootWidth` |
+| `setRootWidth()` | `#root` の幅を `innerWidth - sidebar幅 - nicoContentGap(20)` に設定（RAFで実幅確定後に） |
+| `openSidebar()` | **設定の幅を画面に収めて表示**（`clampSidebarWidth`。設定の幅そのものは縮めない＝窓を広げれば戻る）、矢印/カーソルクラス付与、`setRootWidth` |
 | `closeSidebar()` | 幅0に、クラス除去、`setRootWidth` |
 | `toggleSidebar()` | 開閉トグル→`setIsOpenSidebar`（storage保存） |
-| `enableSidebarLine()` | 境界線 `#sidebar_line` のドラッグでリサイズ（`mousedown/move/up`）。ドラッグ中は transition を外す→終了で `setSidebarWidth` 保存 |
+| `enableSidebarLine()` | 境界線 `#sidebar_line` のドラッグでリサイズ（`ui/lineDrag.js` の `attachLineDrag`＝pointer イベント＋pointer capture）。上下限は `clampSidebarWidth`。掴んでいる間は設定の幅を書き換えず、**実際に動いた時だけ**離した時に `draggedWidthToKeep` で残すか決めて `setSidebarWidth` |
+| `applyWidthFromOtherTab(px)` | 他のタブで変えた幅を覚えて表示へ当てる（掴んでいる最中は覚えるだけ・閉じていれば覚えるだけ） |
+| `refitWidth()` | 窓の大きさが変わった時に、設定の幅から表示の幅を収め直す（設定の幅は変えない） |
+
+## ui/sidebarWidth.js ★（サイドバーの幅の上下限・両ページ共通）
+
+| エクスポート | 説明 |
+|-------------|------|
+| `maxSidebarWidth(viewportWidth, gap)` | 上限＝画面幅 − ページに残す最小幅（`PAGE_MIN_WIDTH`=240）− 境目の余白（ニコ生 `nicoContentGap`=20・kick.com `kickContentGap`=24） |
+| `clampSidebarWidth(px, viewportWidth, gap)` | 表示する幅（下限 `sidebarMinWidth`・上限 `maxSidebarWidth`）。**表示にだけ使い、設定の幅へ書き戻さない**（doc/09 項目DJ の「設定より狭く開く」） |
+| `draggedWidthToKeep({startWidth,endWidth,rawEnd,preferred,maxWidth})` | 離した時に設定として残す幅（動いていない・元へ戻した・上限に押し当てただけ、は残さない＝null） |
+
+## ui/lineDrag.js（境目のドラッグ・両ページ共通）
+
+`attachLineDrag(line, { canStart, onStart, onMove(dx), onEnd(moved) })`。pointerdown で pointer capture を取り、
+ウィンドウの外で離しても終わる。`onEnd` の `moved` は「実際に横へ動いたか」（クリックの手ぶれで設定を保存しない）。
+
+## utils/kickChannel.js（kick.com のチャンネルの判定・自動移動とよく見る順で共通）
+
+| エクスポート | 説明 |
+|-------------|------|
+| `KICK_SITE_PATHS` | チャンネルではないサイトのページの名前（実際にページを開いて決めた。API では区別できない・doc/09 項目DK） |
+| `kickChannelSlugOf(url)` | チャンネルページならチャンネル名（小文字）、それ以外は空 |
+| `kickChannelContextOf(url)` | そのページがどのチャンネルに属するか（同じチャンネルの動画・概要タブも同じチャンネル。自動移動の張り直しに使う） |
 
 > ⚠️ `openSidebar/closeSidebar` 内で **`sidebar_arrow`**（グローバル）を id 参照している（`elems` 経由でない）。
 > `#sidebar_arrow` が存在する前提のブラウザの「id→window プロパティ」挙動に依存。

@@ -129,7 +129,7 @@ const setup = async () => {
     if (!isPageReload() && !(await consumeAutoNextHopMark(watchTargetIdOf(location.href)))) {
         await recordWatch(currentOwnerKeyOnNicoPage())
     }
-    // 見続けている間の加点（上限あり・裏タブでは加点しない）。
+    // 見続けている間の加点（上限あり・裏タブでも加点する＝利用者判断・watchHistory.js）。
     startDwellPoints(currentOwnerKeyOnNicoPage())
     // テーマ（ダーク/ライト）を先に適用してからサイドバー挿入（初回のちらつき回避）
     applyTheme(options.sidebarTheme);

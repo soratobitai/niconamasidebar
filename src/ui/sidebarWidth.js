@@ -8,7 +8,7 @@ import { sidebarMinWidth } from '../config/constants.js'
  * kick.com 側のページ本体の幅が 0 以下になって中身が潰れた。
  *
  * 上限 = 画面幅 − ページ側に残す最小幅（240px）− 境目の余白（ページごとに違う）。
- * ⚠️ 余白はページごとに違う: ニコ生ページは 20px（sidebarControl.setRootWidth）、kick.com は kickContentGap。
+ * ⚠️ 余白はページごとに違う: ニコ生ページは nicoContentGap（20px）、kick.com は kickContentGap（24px）。
  */
 
 /** ページ本体に最低限残す幅（px）。 */

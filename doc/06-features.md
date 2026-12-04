@@ -42,7 +42,7 @@ storage へ書き戻す**（`pickOptionKeys` で `optionKeys` のキーだけ）
 | 自動移動 | `autoNextProgram` | `on`/`off` | `autoNextProgram` | `'off'` | sidebar.js | onChanged→watcher start/stop |
 | 動くサムネ | `animatedThumbnail` | `on`/`off` | `animatedThumbnail` | `'off'` | sidebar.js | onChanged→`setAnimatedThumbnailEnabled` |
 | サイドバー幅 | （フォーム外・ドラッグ） | — | `sidebarWidth` | `360` | — | onChanged |
-| サイドバー開閉 | （フォーム外・ボタン） | — | `isOpenSidebar` | `false` | — | onChanged→開閉反映 |
+| サイドバー開閉 | （フォーム外・ボタン） | — | `isOpenSidebar` | `false` | — | 他タブの開閉は受けない（次に開く時の記憶だけ・doc/09 項目DJ-3） |
 | ライト/ダーク | （設定画面**末尾**のセグメント） | `dark`/`light` | `sidebarTheme` | `'light'` | sidebar.js（`#optionForm` 末尾 `input[name="sidebarTheme"]`） | onChanged→`applyTheme` |
 | サムネ基準間隔（実質固定） | （UI/保存なし） | — | `updateThumbnailInterval`（既定に無し） | 20秒（定数。常設ループが更新完了後に置き直す基準間隔） | — | — |
 | **Kick 連携 ON/OFF** | （フォーム外・**拡張のオプションページ**） | — | **保存しない**（`chrome.permissions.contains()` が唯一の真実） | 無効 | options.html | `permissions.onAdded/onRemoved` → SW が各タブへ `kick:stateChanged` |
@@ -82,12 +82,14 @@ storage へ書き戻す**（`pickOptionKeys` で `optionKeys` のキーだけ）
 
 ## 2. サイドバー開閉
 - 制御: `ui/sidebarControl.js` `createSidebarControl`。`#sidebar_button` click → `toggleSidebar()` → `setIsOpenSidebar()` 保存 → `handleSidebarOpenStateChange()`（タイマー起動/停止＋即時更新）。
-- ✅ 2026-07-11修正（二重発火）: 開閉ボタンは直接 `handleSidebarOpenStateChange` を呼ぶが、`setIsOpenSidebar` の書込みで `chrome.storage.onChanged` が**自タブでも**発火して二度目が走り、開くたび `getLivePrograms` が2回になっていた。onChanged の `isOpenSidebar` 分岐に「自タブ（既に反映済み）ならスキップ」ガードを追加（他タブ同期は維持）。→ [09-gotchas S](./09-gotchas-and-techdebt.md)
+- ✅ 2026-07-11修正（二重発火）: 開閉ボタンは直接 `handleSidebarOpenStateChange` を呼ぶが、`setIsOpenSidebar` の書込みで `chrome.storage.onChanged` が**自タブでも**発火して二度目が走り、開くたび `getLivePrograms` が2回になっていた。onChanged の `isOpenSidebar` 分岐に「自タブ（既に反映済み）ならスキップ」ガードを追加した。→ [09-gotchas S](./09-gotchas-and-techdebt.md)
+- 2026-12-02: **他タブの開閉は受けない**ようにした（onChanged から外した）。以前は内部の状態だけ切り替わり、画面は開閉しないまま更新が止まった（doc/09 項目DJ-3）。
 - 対応設定: **`isOpenSidebar`**（既定 `false`）。`autoOpen` が初期開閉に影響（§7）。
 
 ## 3. サイドバー幅ドラッグリサイズ
-- 実装: `enableSidebarLine()`。`#sidebar_line` の mousedown〜mousemove/mouseup。最小 `sidebarMinWidth=180`。
-- 保存: `onMouseUp` → `setSidebarWidth()` → **`sidebarWidth`**（既定 `360`）。UIラジオ無し（ドラッグのみ）。
+- 実装: `enableSidebarLine()`（`ui/lineDrag.js` の pointer イベント＋pointer capture・kick.com と共通）。下限 `sidebarMinWidth=180`・上限は画面幅 − 240 − 20（`ui/sidebarWidth.js`）。
+- 保存: 離した時、**実際に動いた時だけ** `draggedWidthToKeep` で決めた幅を `setSidebarWidth()` → **`sidebarWidth`**（既定 `360`）。UIラジオ無し（ドラッグのみ）。
+- 設定の幅と表示の幅は別。窓が狭い時は表示だけ収め、窓を広げれば設定の幅に戻る（doc/09 項目DJ の「設定より狭く開く」）。
 
 ## 4. ライブサムネイル表示・遅延更新
 - カード初期src: `makeProgramElement`（user=スクショ`?cache=`、channel=大サイズ）。
@@ -161,8 +163,8 @@ storage へ書き戻す**（`pickOptionKeys` で `optionKeys` のキーだけ）
 - ✅ 2026-07-11修正（暴走ループ）: `observeProgramEnd` の MutationObserver がデバウンス無しで毎変異 `onEnded`→`updateSidebar` を叩き、`replaceChildren` の変異で自己駆動ループ化して `getLivePrograms` が暴走していた。終了ガイド表示中は**20秒スロットル**で再発火を制限（`status.js`）。→ [09-gotchas S](./09-gotchas-and-techdebt.md)
 
 ## 9. 手動更新ボタン（リロード）
-- `#reload_programs` click → `isLoading()` なら無視 → **`performManualUpdate()`**（初回ロード・タブ復帰・サイドバー再オープンと共通の入口）:
-  `updateSidebar()`（リスト＝notifybox＋詳細＝フロントAPIを並列取得して再描画・ソート）→ **サムネを強制更新**（`updateThumbnail(true)`＝10秒TTL・エラーバックオフをバイパス、コンテナ内全サムネ対象）→ 最低1秒ローディング → 定期タイマー再起動。
+- `#reload_programs` click → `isLoading()` なら無視 → **`performManualUpdate()`**（サイドバーを開いた時と共通の入口。タブ復帰では呼ばれない）:
+  `updateSidebar()`（リスト＝notifybox＋詳細＝フロントAPIを並列取得して再描画・ソート）→ **サムネを強制更新**（`updateThumbnail(true)`＝10秒TTL・エラーバックオフをバイパス、コンテナ内全サムネ対象。ただし作って10秒以内のカードは取り直さない＝`freshAt`）→ 最低1秒ローディング → 定期タイマー再起動。
   詳細は毎回フロントAPIで**全件更新**されるため、TTL無視の `forceRefetch` や「新着順への一時退避」「人気順への整列確定」は不要になった（撤去済み）。
   ※ここで言う「整列確定」は旧 settling 機構のこと。**並べ替えを見せる FLIP アニメーションとは別物**で、そちらは現役（上の6章を参照）。
 - ローディング表示: `LoadingManager` が `.loading` ＋ `pointer-events:none`（60秒タイムアウト）。

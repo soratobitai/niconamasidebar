@@ -81,7 +81,7 @@
     - `_refreshDetailsViaScrape()`（メソッド名は据え置き。実体はスクレイプではなくJSON API取得）… `fetchFollowedProgramsViaPage()` が **フォロー中ページの公開フロントJSON API**（`GET .../front/api/pages/follow/v1/programs?status=onair&offset=<0始まりページ番号>&limit=100`、`credentials:'include'`、応答 `{ data: { programs, total } }`）を **`offset=0,1,2,…` とページングループ**して放送中フォロー番組の**全詳細**を得て `upsertProgramInfos()` で `localStorage.programInfos` へ一括 upsert（`_fetchedAt` 付与）。各番組は `mapApiProgramToInfo()` で内部 programInfo 形へ写像（`beginAt`(ms)→`onAirTime.beginAt` ISO ／ `watchCount`→viewers ／ `commentCount`→comments ／ providerType `community`→`'user'`）。失敗時（未ログイン/仕様変更/通信エラー）は何もしない＝その周は詳細が古いまま（**フォールバックしない**）。
 30. **2つの取得元は和集合**（`_mergeSources`）。notifybox にしか無い番組も、フォローAPIにしか無い番組も**両方出す**。
     - **失敗系は既存DOM維持**: **両方**失敗した時だけ `#api_error`（ログイン誘導）を出し、カウントだけ更新して return。片方でも取れていれば描画する。
-    - 和集合が空（取得成功・放送中0件）の時もカードは消さず、件数だけ 0 にする（⚠️ ヘッダとカード数が食い違う。[09 項目AN](./09-gotchas-and-techdebt.md)）。
+    - 和集合が空（取得成功・放送中0件）の時は、カードを全部外して件数を 0 にする（両ページ・2026-12-02 に「残す」から変えた。[09 項目AN・DJ-9](./09-gotchas-and-techdebt.md)）。
     - 🔴 **世代チェック**: 入口で `++this._renderGen` を採番し、取得の `await` 明けに `myGen !== this._renderGen` なら**描画せず降りる**。取得結果は「取得を始めた時刻のスナップショット」なので、後から始まった取得が先に着地していた場合、古い方が描画すると**その数秒間に始まった新番組を削除検知が消してしまう**（[09 項目AP](./09-gotchas-and-techdebt.md)）。
 31. **詳細 upsert 後の storage を読む**（`getProgramInfos()`）→ リスト各番組を `lv{id}` で突き合わせ。
     - 既存カードは**その場更新**（`active-point`／`data-api-index`／タイトル／リンク先／配信者名／アイコン／静止サムネの戻り先 `data-src`）。DOMは動かさない。新規は `makeProgramElement`。⚠️ 旧実装はタイトルとリンク先しか更新せず、後から埋まった配信者名/アイコンが反映されなかった（[09 項目AK](./09-gotchas-and-techdebt.md)）。

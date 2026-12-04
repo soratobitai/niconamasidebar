@@ -730,7 +730,7 @@ const chasingThumbIds = new Set()
  * 新着のライブサムネを詳細APIで取りに行く（doc/09 項目AZ・DF）。**ニコ生ページと同じ関数**で、
  * 聞き方だけ SW 経由。取れた番組はその場で絵を差し替える（次のサムネ周期を待たない）。
  * ⚠️ 候補は `needsLiveThumbChase`（部品の判定そのもの）で先に1回だけ絞る。番組ごとに storage を
- *    読み直すと、40枚なら20秒ごとに40回 JSON を読むことになる（2026-10-23 のレビューで直した）。
+ *    読み直すと、40枚なら40回 JSON を読むことになる（2026-10-23 のレビューで直した）。
  * @param {string[]} ids カードの id（lv を外した数字）
  * @param {Array<object>} stored storage の programInfo（呼ぶ側が既に読んだもの）
  */
@@ -784,7 +784,12 @@ async function fetchNicoPrograms() {
     } catch (e) {
         return { ok: false, programs: [] }
     }
-    if (!res || res.ok !== true || !Array.isArray(res.programs)) return { ok: false, programs: [] }
+    // 理由（未ログインなど）は渡す。捨てると、両方失敗した時の案内がいつも「接続できません」になる（ログインの案内が出ない）。
+    if (!res || res.ok !== true || !Array.isArray(res.programs)) return { ok: false, programs: [], reason: res && res.reason }
+    // 🔴 **途中のページで失敗した一覧（partial）は失敗として扱う**（ニコ生ページの followPageSource と同じ・2026-12-04 のレビュー）。
+    //    途中までの一覧をそのまま使うと、後ろのページに居た番組（notifybox に無いもの）がその周期だけ消える。
+    //    失敗なら前回の一覧を土台にする（refreshProgramsInner の nicoBase）。
+    if (res.partial) return { ok: false, programs: [], reason: 'partial' }
 
     // 🔴 **写像する前に来場者数を新しくする**（doc/09 項目CT。ニコ生ページ側と同じ位置・同じ関数）。
     //    live2 は live.nicovideo.jp オリジンにしか CORS を開いていないので、ここからは直接叩けない。
@@ -1111,9 +1116,8 @@ async function manualRefresh() {
     try {
         // ⚠️ try の中で送ること。外で例外が出ると finally を通らず「手動更新中」の印が残り、以後ずっと新しいカードを後回しにする。
         thumbHost._deferThumbsForManualUpdate()
+        // この更新で増えたカードは、描いた直後の組み直し（_resyncThumbSchedule）で手動更新中として期限を先へ置かれる。下でまとめて取る。
         await refreshPrograms()
-        // この更新で増えたカードは手動更新中として期限を先へ置かれる（共通のループの _syncThumbDueAt）。下でまとめて取る。
-        thumbHost._syncThumbDueAt()
         refreshAllThumbsNow()
     } catch (e) {
         console.error('[kickPage] 手動更新に失敗しました:', e)
@@ -1415,7 +1419,7 @@ async function init() {
     // 別のタブで視聴した分をこのタブへも反映する（反映後に並べ直す）。
     startWatchHistorySync(() => rerankInPlace())
     if (!arrivedByAutoNext && !isPageReload()) await recordWatch(firstOwnerKey)
-    // 見続けている間の加点（上限あり・裏タブでは加点しない）。
+    // 見続けている間の加点（上限あり・裏タブでも加点する＝利用者判断・watchHistory.js）。
     if (extensionAlive()) startDwellPoints(lastCountedOwnerKey) // 無効化された後は始めない
 
     try {
