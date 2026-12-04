@@ -1311,7 +1311,7 @@ async function init() {
     // 🔴 insertSidebar より前に入れること。後だと初回だけ既定（中）の列数で並ぶ。
     setCardSize(options.cardSize)
     applySidebarPlacement(options.sidebarPlacement)
-    // 同時視聴者数を出すか（β版）。印を付けるだけで、カードは作り直さない。
+    // 同時視聴者数を出すか。印を付けるだけで、カードは作り直さない。
     applyShowViewerCount(options.showViewerCount)
     // 経過時間を出すか。同上。
     applyShowElapsedTime(options.showElapsedTime)

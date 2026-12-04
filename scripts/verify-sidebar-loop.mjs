@@ -2059,7 +2059,7 @@ async function cardSettingsGroup() {
     const subLabelBasis = Number((css.match(/\.opt-sublabel\s*\{[^}]*flex:\s*0 0 (\d+)px/) || [])[1])
     check('CY 🔴 サブ項目のボタン幅が4行で揃う（見出しの列幅を固定してある）',
         Number.isFinite(subLabelBasis), 'flex: 0 0 auto に戻すと左端がラベルの長さでずれる')
-    // ⚠️ 縮めると、いちばん長い見出し（同時視聴者数 β版 ?＝実測127px）が2行になる。
+    // ⚠️ 縮めると、いちばん長い見出しが2行になりうる（決めた時は「同時視聴者数 β版 ?」＝実測127px。β版の印は 2026-12-04 に外した）。
     check('CY 🔴 見出しの列幅はいちばん長い見出しが1行で入る',
         subLabelBasis >= 130, `${subLabelBasis}px（実測で必要なのは 127px）`)
     // 🔴 横並びにすると、ヘルプの吹き出しの基準がラベル（＝狭い）になってしまう。行に移す。
@@ -7030,7 +7030,7 @@ async function autoNextTarget() {
  *   ・自分で開いたページを奪わない
  */
 /**
- * CR. 同時視聴者数の表示（β版）と、既定値の一元化。
+ * CR. 同時視聴者数の表示（2026-12-04 に β版の印を外した）と、既定値の一元化。
  *
  * 2つを1つの群にしてあるのは、後者が前者を作る途中で見つかった同じ型の欠陥だから。
  * `main.js` / `kickPage.js` が `dwellMinutes: 10` を直書きしており、`constants.js` を
@@ -7038,7 +7038,7 @@ async function autoNextTarget() {
  * 10 は今の目盛りの中に在るので移行も素通りし、無言で残っていた。
  */
 async function viewerCountGroup() {
-    console.log('=== CR 同時視聴者数の表示（β版）／既定値の一元化 ===')
+    console.log('=== CR 同時視聴者数の表示／既定値の一元化 ===')
     const { readFileSync } = await import('fs')
     const rd = (f) => readFileSync(new URL('../src/' + f, import.meta.url), 'utf8')
     const stripCss = (t) => t.replace(/\/\*[\s\S]*?\*\//g, ' ')
@@ -7052,7 +7052,7 @@ async function viewerCountGroup() {
     // --- ① 判定は1箇所（両ページで写し漏れない） ---
     const { normalizeShowViewerCount, isViewerCountVisible, applyShowViewerCount, SHOW_VIEWERS_CLASS } =
         await import('../src/ui/viewerCount.js')
-    check('CR 既定は OFF（β版・更新しただけで見た目が変わらない）',
+    check('CR 既定は OFF（更新しただけで見た目が変わらない・β版の印を外した後も）',
         normalizeShowViewerCount(undefined) === 'off')
     check('CR 🔴 知らない値は OFF に倒す（勝手に出さない）',
         ['zzz', null, '', 'ON', 1, {}].every((v) => normalizeShowViewerCount(v) === 'off'))
@@ -7106,7 +7106,17 @@ async function viewerCountGroup() {
         (shell.match(/name="showViewerCount"/g) || []).length === 2
         && /id="showViewerCountOff" name="showViewerCount" value="off"/.test(shell)
         && /id="showViewerCountOn" name="showViewerCount" value="on"/.test(shell))
-    check('CR β版の印が付いている', /同時視聴者数<span class="opt-beta-badge">β版<\/span>/.test(shell))
+    // 2026-12-04: 利用者「ベータ版と付いている機能のベータ版を外したい」で、β版の印を全部外した（既定は OFF のまま）。
+    check('CR （空振り防止）同時視聴者数の見出しを読めている', /同時視聴者数\s*\n\s*<span class="help-wrap">/.test(shell))
+    {
+        const files = await listSrcFiles()
+        const withBadge = files.filter((f) => /beta-badge|β版<\/span>/.test(readFileSync(f, 'utf8'))).map((f) => f.replace(/\\/g, '/').replace(/^.*\/src\//, 'src/'))
+        // listSrcFiles は .js だけなので、CSS は名前で足す
+        if (/beta-badge/.test(rd('styles/main.css'))) withBadge.push('src/styles/main.css')
+        const staticHits = ['options.html', 'options.css'].filter((f) => /beta-badge|β版/.test(readFileSync(new URL('../static/' + f, import.meta.url), 'utf8')))
+        check('CR 🔴 β版の印はどこにも無い（サイドバーの設定・設定ページ・CSS）', withBadge.length === 0 && staticHits.length === 0,
+            [...withBadge, ...staticHits.map((f) => 'static/' + f)].join(', ') || 'なし')
+    }
     check('CR 保存する',
         /input\[name="showViewerCount"\]:checked/.test(optH)
         && /options\.showViewerCount = showViewerCountElement\.value/.test(optH))

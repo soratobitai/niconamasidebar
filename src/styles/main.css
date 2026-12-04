@@ -429,7 +429,7 @@ body.nicosidebar-light,
       他拡張がサムネに出すホバーボタンも 2 なので同列。小さな角の表示なので、
       重なっても実害が小さいほうへ倒している。 */
 .program_container .program_thumbnail .viewer_overlay {
-    /* 🔴 **既定は非表示**（β版・設定「同時視聴者数」が ON の時だけ出す）。
+    /* 🔴 **既定は非表示**（設定「同時視聴者数」が ON の時だけ出す）。
        印は <html> の `nns-show-viewers`（ui/viewerCount.js が唯一の書き手）。
        ⚠️ **向きを逆にしないこと。** 「隠す時に印を付ける」にすると、配線が動かなかった時に
           既定OFFのはずの数字が出る。出す時に付ける形なら、壊れても出ないで済む。 */
@@ -661,8 +661,9 @@ html.nns-show-elapsed .program_container .program_thumbnail .elapsed_overlay {
     /* 🔴 **見出しの列幅は4行とも同じにする**（利用者指定・2026-08-13）。
        auto にすると見出しの長さぶんボタンの左端がずれ、右端だけが揃った不揃いな並びになる
        （実測・サイドバー幅360px: ボタン枠が 222/188/177/257px と 80px ばらついていた）。
-       ⚠️ **いちばん長い見出しが入る値にすること。** 実測で「同時視聴者数 β版 ?」が 127px
+       ⚠️ **いちばん長い見出しが入る値にすること。** 決めた時の実測は「同時視聴者数 β版 ?」が 127px
           （文字＋バッジ＋「?」＋間隔の合計）。足りないと見出しだけ2行になる。
+          2026-12-04 に β版の印を外したので今の見出しはこれより短い。並びを変えないよう値はそのまま。
        ⚠️ 縮まない（flex-shrink: 0）。狭い時はボタン側が flex-wrap で下へ落ちる。 */
     flex: 0 0 132px;
 }
@@ -683,12 +684,6 @@ html.nns-show-elapsed .program_container .program_thumbnail .elapsed_overlay {
     padding: 6px 5px;
     font-size: 0.88em;
     border-radius: 5px;
-}
-
-/* β版バッジもサブ項目では小さく（親の font-size に追随しない指定があるため個別に） */
-#optionContainer .opt-sublabel .opt-beta-badge {
-    font-size: 0.82em;
-    padding: 1px 5px;
 }
 
 /* ヘルプの「?」も同様。サブ項目の中で浮かないようにする。 */
@@ -751,18 +746,6 @@ html.nns-show-elapsed .program_container .program_thumbnail .elapsed_overlay {
     display: flex;
     align-items: center;
     gap: 6px;
-}
-
-/* β版バッジ */
-#optionContainer .opt-beta-badge {
-    margin-left: 4px;
-    padding: 1px 6px;
-    font-size: 0.62em;
-    font-weight: bold;
-    color: #111;
-    background: #ffd54f;
-    border-radius: 8px;
-    vertical-align: middle;
 }
 
 /* 数値を出さないスライダー。両端のラベルだけで意味を伝える。 */

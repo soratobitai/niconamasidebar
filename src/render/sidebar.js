@@ -1674,7 +1674,7 @@ export function buildSidebarShell({ reloadImageURL, optionsImageURL }) {
                                 </div>
                                 <div class="opt-subsection">
                                     <div class="opt-sublabel opt-title-with-help">
-                                        同時視聴者数<span class="opt-beta-badge">β版</span>
+                                        同時視聴者数
                                         <span class="help-wrap"><span class="help-icon" aria-label="ヘルプ" tabindex="0">?</span><span class="help-tooltip" role="tooltip">ニコ生の同時視聴者数は公表されていないので独自の計算方法による<b>推定値</b>です。</span></span>
                                     </div>
                                     <div class="opt-segment">
@@ -1719,7 +1719,7 @@ export function buildSidebarShell({ reloadImageURL, optionsImageURL }) {
                                      ここでは ON/OFF できない。拡張のオプションページを開く導線だけを置く。 -->
                                 <div class="opt-section">
                                     <div class="opt-label opt-title-with-help">
-                                        Kick 連携<span class="opt-beta-badge">β版</span>
+                                        Kick 連携
                                         <span class="help-wrap"><span class="help-icon" aria-label="ヘルプ" tabindex="0">?</span><span class="help-tooltip" role="tooltip">Kick でフォロー中の配信をサイドバーに表示します。kick.com へのアクセス許可が必要なため、拡張機能の設定ページで有効にします。</span></span>
                                     </div>
                                     <div class="opt-external">

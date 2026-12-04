@@ -62,7 +62,7 @@ export function setupOptionsHandler(options, sortPrograms, onKickGranted) {
             // カードの大きさ。**必須ガードに入れない**（後から足した設定なので、古い DOM でも保存を止めない）。
             if (cardSizeElement) options.cardSize = cardSizeElement.value;
             if (sidebarPlacementElement) options.sidebarPlacement = sidebarPlacementElement.value;
-            // 同時視聴者数（β版）。**必須ガードに入れない**（後から足した設定なので、古い DOM でも保存を止めない）。
+            // 同時視聴者数。**必須ガードに入れない**（後から足した設定なので、古い DOM でも保存を止めない）。
             // 画面への反映は各ページの storage.onChanged が applyShowViewerCount で行う。
             if (showViewerCountElement) options.showViewerCount = showViewerCountElement.value;
             // 経過時間。**必須ガードに入れない**（後から足した設定なので、古い DOM でも保存を止めない）。
