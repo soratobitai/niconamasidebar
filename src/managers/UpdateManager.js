@@ -9,7 +9,7 @@ import { orderComparator, orderByBeginAtDesc } from '../utils/programOrder.js';
 import { updateThumbnailInterval, manualThumbWaitMaxMs, loadingSessionTimeoutMs, reorderFlipDurationMs, minLoadingDurationMs, fallbackUpdateIntervalSec, endedByAutoNextValidMs } from '../config/constants.js';
 import { checkExtensionAlive } from '../utils/extensionAlive.js';
 import { EndedProgramFilter } from '../services/endedPrograms.js';
-import { mergeProgramSources, seedNewProgramsToStorage, chaseLiveThumbIfYoung } from '../services/newPrograms.js';
+import { mergeProgramSources, seedNewProgramsToStorage, createLiveThumbChaser } from '../services/newPrograms.js';
 import { takeEndedByAutoNext } from '../services/status.js';
 import { initThumbLoopState, installThumbLoop } from '../services/thumbLoop.js';
 
@@ -48,6 +48,9 @@ export class UpdateManager {
         // 作り直さない構造にして、その欠陥の発生源ごと消している。
         // 🔴 **ループそのものは services/thumbLoop.js の1つ**（kick.com と共通・2026-12-02）。ここは状態を用意するだけ。
         initThumbLoopState(this);
+        // 若い番組のライブサムネの追撃（kick.com と同じ部品・2026-12-04）。描いた直後の新しいカード（updateSidebar）と
+        // サムネのループ（_fetchLiveThumbIfPendingYoung）の両方がこの1つを使い、同じ番組を重ねて聞かない。
+        this._thumbChaser = createLiveThumbChaser(fetchProgramInfo);
         // 終了した番組を外す判断（doc/09 項目BF-2）。**kick.com と同じ部品を使う**（項目DE）。
         // 🔴 **ここに判断を書き戻さないこと。** 以前はこのクラスにしか無く、kick.com へ写し漏れた。
         //    確認済みの印（詳細APIが ended と答えた番組）は `this._endedFilter.confirmed` が持つ。
@@ -139,11 +142,11 @@ export class UpdateManager {
 
     /**
      * 若くてライブサムネが空の番組だけ、詳細APIでライブサムネを1回追撃する（doc/09 項目AZ）。
-     * **中身は両ページ共通の `chaseLiveThumbIfYoung`**（doc/09 項目DF）。聞き方だけ渡す。
+     * **中身は両ページ共通の追撃の受け持ち**（`createLiveThumbChaser`・doc/09 項目DF）。描いた直後の追撃が走っている番組は重ねて聞かない。
      * @param {string} id 番組ID（数値文字列・lvなし）
      */
     async _fetchLiveThumbIfPendingYoung(id) {
-        await chaseLiveThumbIfYoung(id, fetchProgramInfo);
+        await this._thumbChaser.chaseOne(id, getProgramInfosFromStorage() || []);
     }
 
     // === サムネ更新の常設ループ（services/thumbLoop.js・kick.com と共通）へ渡す口 ===
@@ -762,6 +765,16 @@ export class UpdateManager {
             // 新規/削除カードに合わせてサムネ更新の期限表を同期する。
             this._refreshThumbSchedule();
 
+            // 🔴 **描いた直後の新しいニコ生のカードは、サムネのループの番を待たずにライブサムネを取りに行く**
+            //    （kick.com と同じ・2026-12-04 利用者「ニコ生も取りに行きましょう」）。以前は読み込み直後・手動更新中は
+            //    ループが1周期（20秒）後に回すので、始まったばかりの番組はその間ずっと配信者アイコンのままだった。
+            //    ⚠️ 追撃するのは若くてライブサムネが空の番組だけ（needsLiveThumbChase）。サムネのある番組は聞かない。
+            const newNicoIds = [];
+            for (const [id, el] of newElements) if (el.getAttribute('data-service') !== 'kick') newNicoIds.push(id);
+            if (newNicoIds.length) {
+                this._thumbChaser.chaseNew(newNicoIds, getProgramInfosFromStorage() || [], (patched) => this._drawChasedThumbs(patched));
+            }
+
         } catch (error) {
             console.error('[updateSidebar] エラーが発生しました:', error);
             this.appState.update.isInserting = false;
@@ -834,11 +847,7 @@ export class UpdateManager {
             return;
         }
 
-        // Kick は storage に入れていないので、直近の取得結果を足してから渡す。
-        // これを忘れると Kick のサムネが更新されず、動くサムネのコマも貯まらない。
-        const stored = getProgramInfosFromStorage();
-        const kick = this._kickPrograms || [];
-        const programInfos = kick.length ? (stored || []).concat(kick) : stored;
+        const programInfos = this._thumbProgramInfos();
         if (!programInfos || programInfos.length === 0) {
             if (onComplete) onComplete();
             if (onSettled) onSettled();
@@ -848,6 +857,29 @@ export class UpdateManager {
         // onlyIds 指定時はその番組だけ更新（番組ごと自己連鎖サイクル）。未指定なら全件（読み込み時の一斉更新）。
         // onSettled は画像の読み込み完了(settle)で発火＝各番組サイクルが「作業完了後に次の20秒を張る」ために使う。
         updateThumbnailsFromStorage(programInfos, { force: !!force, onComplete, onlyIds, onSettled });
+    }
+
+    /**
+     * サムネへ渡す番組（storage ＋ 直近の Kick）。
+     * Kick は storage に入れていないので、直近の取得結果を足してから渡す。
+     * これを忘れると Kick のサムネが更新されず、動くサムネのコマも貯まらない。
+     */
+    _thumbProgramInfos() {
+        const stored = getProgramInfosFromStorage();
+        const kick = this._kickPrograms || [];
+        return kick.length ? (stored || []).concat(kick) : stored;
+    }
+
+    /**
+     * 追撃で取れた番組の絵をその場で描く。
+     * ⚠️ **裏タブでも描くこと**（kick.com と同じ・doc/09 項目DJ の6回目の見直し 3）。updateThumbnail は裏タブでは何もしないが、
+     *    表に戻った時に起こす処理は無く、ループも裏では1周期寝ているので、描かないと最大20秒アイコンのまま。
+     *    描画は requestAnimationFrame で進むので、裏では表に戻った最初のフレームで描かれる。
+     */
+    _drawChasedThumbs(patched) {
+        const programInfos = this._thumbProgramInfos();
+        if (!programInfos || programInfos.length === 0) return;
+        updateThumbnailsFromStorage(programInfos, { onlyIds: patched });
     }
 
     /**

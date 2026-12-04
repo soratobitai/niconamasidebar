@@ -160,7 +160,7 @@
 |-----------|------|----------------|
 | `main.js` | エントリ①。ニコ生の視聴ページ。初期化・イベント配線・各層への委譲・UI状態ブリッジ | （エントリのため export なし） |
 | `kickPage.js` | **エントリ②。kick.com 用**（動的登録）。サイドバーを `<html>` 直下へ差し込み、両サービスの番組を描画。ニコ生の取得（フォローAPI・notifybox・詳細API）は SW 経由。**ニコ生のリストの作り方（和集合・新着の種蒔き・ライブサムネの追撃・終了確認）はニコ生ページと同じ部品**（`services/newPrograms.js`・`services/endedPrograms.js`。doc/09 項目DE・DF） | （エントリのため export なし） |
-| `services/newPrograms.js` | **新しく始まった番組を早く出す（両ページ共通）。**notifybox とフォローAPIの和集合・新着の最小レコードの種蒔き・若い番組のライブサムネ追撃（doc/09 項目AD・AT・AZ・DF）。詳細APIの聞き方だけを受け取る | `mergeProgramSources`, `seedNewProgramsToStorage`, `chaseLiveThumbIfYoung` |
+| `services/newPrograms.js` | **新しく始まった番組を早く出す（両ページ共通）。**notifybox とフォローAPIの和集合・新着の最小レコードの種蒔き・若い番組のライブサムネ追撃（doc/09 項目AD・AT・AZ・DF）。詳細APIの聞き方だけを受け取る | `mergeProgramSources`, `seedNewProgramsToStorage`, `chaseLiveThumbIfYoung`, `createLiveThumbChaser`（追撃の受け持ち・描いた直後とループで共通） |
 | `services/endedPrograms.js` | **終了した番組を外す判断（両ページ共通）。**notifybox に居ない番組だけ詳細APIに聞き、`ended`／404 と確認できた番組を落とす（doc/09 項目BF-2・DE）。詳細APIの聞き方だけを受け取る | `EndedProgramFilter` |
 | `ui/permNotice.js` | kick.com のサイドバーの「アップデートで新しい許可が必要になりました」の判断・読み書き（doc/09 項目DE） | `shouldShowPermNotice`, `readMissingPermissions`, `readPermNoticeDismissed`, `savePermNoticeDismissed`, `PERM_NOTICE_KEY` |
 | `services/kickSource.js` | Kick の取得（SW へ依頼）と programInfo への写像、同接の平滑化。**`viewer_count` は同接なので `viewers` に入れない**（`concurrentViewers`）。`start_time` は UTC なので `+'Z'` を付けてパースする | `fetchKickPrograms`, `mapKickLivestreamToInfo`, `parseKickTimeToIso`（デバッグ用に `window.__testKickFetch` を配線） |

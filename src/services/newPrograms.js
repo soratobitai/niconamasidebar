@@ -157,3 +157,60 @@ export async function chaseLiveThumbIfYoung(id, fetchDetail) {
     } catch (_e) { /* 個別失敗は次サイクルで再挑戦（若いうちは） */ }
     return false
 }
+
+/**
+ * 若い番組のライブサムネの追撃を受け持つ。**両ページがこれを使う**（2026-12-04・利用者「ニコ生も取りに行きましょう」）。
+ * 描いた直後の新しいカード（chaseNew）と、サムネのループの1枚ごと（needed・chaseOne）の両方がこの1つを使い、
+ * **同じ番組を同時に2回聞かない**（追撃中の印は番組ごと）。
+ *
+ * 🔴 ニコ生ページは 1.21.4 まで、描いた直後に追撃しなかった。新しいカードの追撃はサムネのループの番を待ち、
+ *    読み込み直後・手動更新中は1周期（20秒）後だった（その間は配信者アイコンのまま）。kick.com は描いた直後に追撃していた（項目DF）。
+ * 🔴 **全体を1本のフラグで止めないこと**（2026-10-23 のレビューで直した）。ループの追撃が走っている間に
+ *    新しいカードの追撃が来ると、まるごと捨てられて20秒待たされていた。止めるのは同じ番組だけ。
+ * @param {(id: string) => Promise<object|undefined>} fetchDetail 詳細APIの聞き方（ニコ生ページは直接・kick.com は SW 経由）
+ */
+export function createLiveThumbChaser(fetchDetail) {
+    const chasing = new Set()
+
+    /** 1番組ぶんの追撃が要るか（追撃中でなく、部品の判定が要ると言う）。⚠️ 全番組の Map は作らない（1枚ごとに呼ばれる）。 */
+    function needed(id, stored, now = Date.now()) {
+        if (chasing.has(id)) return false
+        const list = Array.isArray(stored) ? stored : []
+        return needsLiveThumbChase(list.find((p) => p && p.id === `lv${id}`), now)
+    }
+
+    /** 1番組ぶん（サムネのループ用）。取れたら true。 */
+    async function chaseOne(id, stored) {
+        if (!needed(id, stored)) return false
+        chasing.add(id)
+        try {
+            return !!(await chaseLiveThumbIfYoung(id, fetchDetail))
+        } catch (e) {
+            return false
+        } finally {
+            chasing.delete(id)
+        }
+    }
+
+    /**
+     * 描いた直後の新しいカード。候補は部品の判定で先に1回だけ絞る（番組ごとに storage を読み直さない）。
+     * 取れた番組の id の Set を onPatched へ渡す（その場で絵を差し替える）。
+     * @returns {Promise<void>}
+     */
+    function chaseNew(ids, stored, onPatched) {
+        const byId = new Map((Array.isArray(stored) ? stored : []).map((p) => [p && p.id, p]))
+        const now = Date.now()
+        const targets = ids.filter((id) => !chasing.has(id) && needsLiveThumbChase(byId.get(`lv${id}`), now))
+        if (!targets.length) return Promise.resolve()
+        for (const id of targets) chasing.add(id)
+        return Promise.all(targets.map((id) => chaseLiveThumbIfYoung(id, fetchDetail).then((ok) => (ok ? id : null), () => null)))
+            .then((done) => {
+                const patched = new Set(done.filter(Boolean))
+                if (patched.size) onPatched(patched)
+            })
+            .catch(() => { /* 追撃の失敗で本体を止めない */ })
+            .finally(() => { for (const id of targets) chasing.delete(id) })
+    }
+
+    return { needed, chaseOne, chaseNew }
+}

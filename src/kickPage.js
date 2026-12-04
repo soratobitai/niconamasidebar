@@ -33,7 +33,7 @@ import { applyGridColumnFix, clearAllGridFixes } from './services/gridColumnFix.
 import { mapApiProgramToInfo, fillMissingDetails } from './services/followPageSource.js'
 import { applyLiveStatistics } from './services/liveStatistics.js'
 import { EndedProgramFilter } from './services/endedPrograms.js'
-import { mergeProgramSources, seedNewProgramsToStorage, chaseLiveThumbIfYoung, needsLiveThumbChase } from './services/newPrograms.js'
+import { mergeProgramSources, seedNewProgramsToStorage, createLiveThumbChaser } from './services/newPrograms.js'
 import { interpretProgramInfoResponse } from './services/api.js'
 import { setupPermNotice } from './ui/permNotice.js'
 import { getOptions as getOptionsFromStorage, upsertProgramInfos, getProgramInfos, setSidebarWidth } from './services/storage.js'
@@ -721,37 +721,23 @@ async function fetchProgramDetailViaSw(liveId) {
     return (await fetchProgramInfoViaSw(liveId)).data
 }
 
-// 追撃中の番組（同じ番組を重ねて聞かないための印）。サムネの周期と新着の直後の2か所から呼ぶ。
-// 🔴 **全体を1本のフラグで止めないこと**（2026-10-23 のレビューで直した）。周期の追撃が走っている間に
-//    新しいカードの追撃が来ると、まるごと捨てられて20秒待たされていた。止めるのは同じ番組だけ。
-const chasingThumbIds = new Set()
+// 若い番組のライブサムネの追撃。**ニコ生ページと同じ部品**（services/newPrograms.js の createLiveThumbChaser・2026-12-04）。
+// 描いた直後の新しいカード（chaseNewNicoThumbs）とサムネのループ（thumbHost）の両方がこの1つを使い、同じ番組を重ねて聞かない。
+const nicoThumbChaser = createLiveThumbChaser(fetchProgramDetailViaSw)
 
 /**
- * 新着のライブサムネを詳細APIで取りに行く（doc/09 項目AZ・DF）。**ニコ生ページと同じ関数**で、
- * 聞き方だけ SW 経由。取れた番組はその場で絵を差し替える（次のサムネ周期を待たない）。
- * ⚠️ 候補は `needsLiveThumbChase`（部品の判定そのもの）で先に1回だけ絞る。番組ごとに storage を
- *    読み直すと、40枚なら40回 JSON を読むことになる（2026-10-23 のレビューで直した）。
+ * 描いた直後の新しいニコ生のカードのライブサムネを取りに行く（doc/09 項目AZ・DF）。取れた番組はその場で絵を差し替える。
  * @param {string[]} ids カードの id（lv を外した数字）
  * @param {Array<object>} stored storage の programInfo（呼ぶ側が既に読んだもの）
  */
 function chaseNewNicoThumbs(ids, stored) {
-    const byId = new Map((Array.isArray(stored) ? stored : []).map((p) => [p && p.id, p]))
-    const now = Date.now()
-    const targets = ids.filter((id) => !chasingThumbIds.has(id) && needsLiveThumbChase(byId.get(`lv${id}`), now))
-    if (!targets.length) return
-    for (const id of targets) chasingThumbIds.add(id)
-    Promise.all(targets.map((id) => chaseLiveThumbIfYoung(id, fetchProgramDetailViaSw).then((ok) => (ok ? id : null), () => null)))
-        .then((done) => {
-            const patched = new Set(done.filter(Boolean))
-            if (!patched.size) return
-            // ⚠️ **裏タブでも描くこと**（2026-12-03 のレビュー）。描画は requestAnimationFrame で進むので、裏では表に戻るまで溜まるが、
-            //    溜まるのは「若い番組の追撃が取れた回」だけで、表に戻った最初のフレームで描かれる。裏で描かないと、
-            //    kick.com には表に戻った時に起こす処理が無く、共通のループも裏では1周期（20秒）寝ているので、最大20秒アイコンのまま。
-            const stored = getProgramInfos() || []
-            updateThumbnailsFromStorage(withKickPrograms(stored), { onlyIds: patched })
-        })
-        .catch(() => { /* 追撃の失敗で本体を止めない */ })
-        .finally(() => { for (const id of targets) chasingThumbIds.delete(id) })
+    nicoThumbChaser.chaseNew(ids, stored, (patched) => {
+        // ⚠️ **裏タブでも描くこと**（2026-12-03 のレビュー）。描画は requestAnimationFrame で進むので、裏では表に戻るまで溜まるが、
+        //    溜まるのは「若い番組の追撃が取れた回」だけで、表に戻った最初のフレームで描かれる。裏で描かないと、
+        //    kick.com には表に戻った時に起こす処理が無く、共通のループも裏では1周期（20秒）寝ているので、最大20秒アイコンのまま。
+        const latest = getProgramInfos() || []
+        updateThumbnailsFromStorage(withKickPrograms(latest), { onlyIds: patched })
+    })
 }
 
 // 終了した番組を外す判断。**ニコ生ページ（UpdateManager）と同じ部品**（doc/09 項目BF-2・DE）。
@@ -1181,8 +1167,8 @@ const thumbHost = {
         const card = container ? thumbHost._thumbCardIn(container, id) : null
         if (!card || card.getAttribute('data-service') === 'kick') return undefined
         const stored = getProgramInfos() || []
-        if (!nicoThumbChaseNeeded(id, stored)) return stored
-        await chaseOneNicoThumb(id, stored)
+        if (!nicoThumbChaser.needed(id, stored)) return stored
+        await nicoThumbChaser.chaseOne(id, stored)
         return undefined
     },
     _thumbUpdateOne: (id, onSettled, prepared) => {
@@ -1196,34 +1182,6 @@ installThumbLoop(thumbHost)
 function startThumbLoop() {
     if (!extensionAlive()) return // 無効化された後は張らない（起動の await の間に無効化されると、後始末の後にここへ来る）
     thumbHost.startThumbnailLoop()
-}
-
-/**
- * 1番組ぶんの追撃が要るか（同じ番組を追撃中でなく、部品の判定 needsLiveThumbChase が要ると言う）。
- * ⚠️ 全番組の Map は作らない。1枚ごとに呼ばれるので、その番組だけ探す。
- */
-function nicoThumbChaseNeeded(id, stored) {
-    if (chasingThumbIds.has(id)) return false
-    return needsLiveThumbChase(stored.find((p) => p && p.id === `lv${id}`), Date.now())
-}
-
-/**
- * 1番組ぶんのライブサムネ追撃（サムネのループ用）。候補の判定は部品（needsLiveThumbChase）、追撃は共通の関数。
- * ⚠️ 全番組の Map は作らない。1枚ごとに呼ばれるので、その番組だけ探す（2026-12-02 のレビュー）。
- * @param {string} id カードの id（lv を外した数字）
- * @param {Array<object>} stored storage の programInfo（呼ぶ側が既に読んだもの）
- * @returns {Promise<boolean>} 追撃して取れたら true
- */
-async function chaseOneNicoThumb(id, stored) {
-    if (!nicoThumbChaseNeeded(id, stored)) return false
-    chasingThumbIds.add(id)
-    try {
-        return !!(await chaseLiveThumbIfYoung(id, fetchProgramDetailViaSw))
-    } catch (e) {
-        return false
-    } finally {
-        chasingThumbIds.delete(id)
-    }
 }
 
 /**

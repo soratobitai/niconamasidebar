@@ -108,7 +108,8 @@
     - `updateThumbnail` は `isInserting` 中スキップ → `getProgramInfos()` → `updateThumbnailsFromStorage`。**保存済みの安定したライブサムネURL＋キャッシュバスターで `<img>` を差し替えるだけ**（`onlyIds` でその番組だけ）。定期の全件 `updateThumbnail()` 呼び出しは撤去（一斉感を無くすため。読み込み時の一斉更新は `performManualUpdate` が担う）。
     - TTL10秒・失敗時指数バックオフ（2s〜60s）、`new Image()` プリロード成功時のみ差し替え（フリッカ防止）。動くサムネ②もここでプリロードした画像から給餌される。画像がハングしても基準間隔の2倍で安全にタイムアウトして前進。
     - **A1（空サムネのライブサムネ追撃）は各サイクルに統合**（`_fetchLiveThumbIfPendingYoung`）。user・非会員・ライブサムネ空かつ `onAirTime.beginAt` が `newProgramFastPollMs`=3分以内の若い番組だけ、そのサイクル内で詳細API(`fetchProgramInfo`)を1回追撃し、取れたら `patchProgramThumbnail` でサムネ欄だけをマージ更新。3分超の空番組は追撃せずスクレイプ `fillMissingDetails`（60〜180秒）に委譲。旧「別建てA1バッチ `_retryPendingLiveThumbnails`／8回打ち切り／10件/回上限（`THUMB_RETRY_MAX_ATTEMPTS`/`THUMB_RETRY_MAX_PER_CYCLE`）」は撤去済み。同時実行の自前上限は無し（ブラウザの同一ホスト同時接続~6本で自然に律速）。
-    - 新規/削除カードは `_refreshThumbSchedule()` → `_syncThumbDueAt()`（`updateSidebar` 末尾で呼ぶ）が期限表を追従させる。停止は `destroyThumbnailLoop()`（`cleanup`＝ページ離脱**のみ**。サイドバーを閉じても止めない）。
+    - 新規/削除カードは `_refreshThumbSchedule()` → `_syncThumbDueAt()`（`updateSidebar` 末尾で呼ぶ）が期限表を追従させる。
+    - 描いた直後の新しいニコ生のカードのうち、若くてライブサムネが空の番組は、ループの番を待たずに `createLiveThumbChaser` の `chaseNew` が追撃する（kick.com と同じ・2026-12-04）。停止は `destroyThumbnailLoop()`（`cleanup`＝ページ離脱**のみ**。サイドバーを閉じても止めない）。
     - タブが非表示（`document.hidden`）の間は**画像更新を行わず次の期限だけ置き直す**（rAF が止まり `onSettled` が来ないため）。可視復帰後は通常サイクルへ戻り、一斉更新は `performManualUpdate` が担う（フェーズ6）。
 
 ### 5.2 sidebar（既定 `updateProgramsInterval`＝120秒・自己再帰 setTimeout。設定で30/60/120/180秒）

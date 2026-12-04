@@ -1229,13 +1229,21 @@ async function newProgramThumb() {
         check('AZ ② 種は最小レコード（ライブサムネ空・user 扱い）',
             !!seed && seed.thumbnailUrl === '' && seed.providerType === 'user')
 
-        // 追撃が実際に詳細APIを叩き、取れたサムネが storage に入るか
+        // 2026-12-04: 描いた直後にも追撃する（両ページ共通の受け持ち）。この周期は詳細APIにスクショがまだ無いので取れない。
+        // その追撃が終わるのを待つ（追撃中はループが重ねて聞かないので、待たずに呼ぶとループの追撃を確かめられない）。
+        const storedNow = () => JSON.parse(globalThis.localStorage.getItem('programInfos') || '[]')
+        const settleBy = Date.now() + 1000
+        while (Date.now() < settleBy && !um._thumbChaser.needed('777', storedNow())) await sleep(10)
+        check('AZ ② （空振り防止）描いた直後の追撃は詳細APIを1回叩き、スクショが無いので取れずに終わった',
+            h.state.calls.detail === 1 && um._thumbChaser.needed('777', storedNow()) === true, `${h.state.calls.detail} 回`)
+
+        // ループの追撃（取れなかった番組を次の周期にもう一度）が実際に詳細APIを叩き、取れたサムネが storage に入るか
         h.state.detailThumb = 'https://dlive.nicovideo.jp/live/777/screenshot/1.jpg'
         await um._fetchLiveThumbIfPendingYoung('777')
-        const after = JSON.parse(globalThis.localStorage.getItem('programInfos') || '[]').find((i) => i.id === 'lv777')
+        const after = storedNow().find((i) => i.id === 'lv777')
         check('AZ ② 🔴 フォローAPIを待たずにライブサムネを取得できる',
             !!after && after.thumbnailUrl === h.state.detailThumb, after ? after.thumbnailUrl : '(レコード無し)')
-        check('AZ ② そのために詳細APIを1回だけ叩いた', h.state.calls.detail === 1, `${h.state.calls.detail} 回`)
+        check('AZ ② ループの追撃は詳細APIを1回だけ叩いた（描いた直後の1回と合わせて2回）', h.state.calls.detail === 2, `${h.state.calls.detail} 回`)
         h.restore()
     }
 }
@@ -4299,10 +4307,10 @@ async function pageParityGroup() {
         && (kpc.match(/stored\.concat\(lastKickPrograms\)/g) || []).length === 1,
         'Kick を足す決まりは withKickPrograms の1つ（以前は4か所に写してあった・レビュー）')
     check('DJ-6 🔴 kick.com はニコ生のカードだけ追撃する（追撃は共通のループが更新の前に待つ）',
-        /if \(!card \|\| card\.getAttribute\('data-service'\) === 'kick'\) return/.test(hostSrc) && /await chaseOneNicoThumb\(id, stored\)/.test(hostSrc))
+        /if \(!card \|\| card\.getAttribute\('data-service'\) === 'kick'\) return/.test(hostSrc) && /await nicoThumbChaser\.chaseOne\(id, stored\)/.test(hostSrc))
     check('DJ-6 kick.com は1枚につき保存データを1回だけ読む（追撃しない時は、追撃の前に読んだものを共通のループ経由で更新へ渡す）',
-        /if \(!nicoThumbChaseNeeded\(id, stored\)\) return stored/.test(hostSrc)
-        && /await chaseOneNicoThumb\(id, stored\)\s*\n\s*return undefined/.test(hostSrc)
+        /if \(!nicoThumbChaser\.needed\(id, stored\)\) return stored/.test(hostSrc)
+        && /await nicoThumbChaser\.chaseOne\(id, stored\)\s*\n\s*return undefined/.test(hostSrc)
         && /const stored = prepared \|\| getProgramInfos\(\) \|\| \[\]/.test(hostSrc) && !/storedForThumb/.test(kpc),
         '🔴 追撃した時は渡さない（時間がかかる間に保存データが新しくなる。古い読み込みで更新するとライブサムネが静止画へ戻った）')
     const loopOne = loopSrc.slice(loopSrc.indexOf('_updateOneThumbnailAndWait(id) {'))
@@ -4751,13 +4759,10 @@ async function pageParityGroup() {
         /thumbHost\._resyncThumbSchedule\(\)/.test(inner)
         && !/_refreshThumbSchedule/.test(inner),
         '待たせると新しいカードの最初の定期更新が最大1周期遅れる。止めたループを張り直す _refreshThumbSchedule は使わない（撤収・無効化の後）')
-    const chaseOne = fnBody(kpc, 'async function chaseOneNicoThumb(id, stored)')
-    const chaseNeeded = fnBody(kpc, 'function nicoThumbChaseNeeded(id, stored)')
-    check('DJ-6 1番組の追撃は部品の判定で絞り、番組ごとに重ねない（全番組の Map は作らない）',
-        /needsLiveThumbChase\(stored\.find\(/.test(chaseNeeded) && /if \(chasingThumbIds\.has\(id\)\) return false/.test(chaseNeeded)
-        && /if \(!nicoThumbChaseNeeded\(id, stored\)\) return false/.test(chaseOne)
-        && /chasingThumbIds\.delete\(id\)/.test(chaseOne) && !/new Map\(/.test(chaseOne + chaseNeeded)
-        && /chaseLiveThumbIfYoung\(id, fetchProgramDetailViaSw\)/.test(chaseOne))
+    check('DJ-6 kick.com の追撃は両ページ共通の受け持ち（createLiveThumbChaser）で、自前の追撃中の印・判定を持たない',
+        /const nicoThumbChaser = createLiveThumbChaser\(fetchProgramDetailViaSw\)/.test(kpc)
+        && !/chasingThumbIds|needsLiveThumbChase\(|chaseLiveThumbIfYoung\(/.test(kpc),
+        '2026-12-04 に newPrograms.js の1つへ移した（ニコ生ページも同じものを使う）')
     check('DJ-6 kick.com はループを止める時、共通のループの後始末（期限表を捨てる・待ちを終わらせる）を使う',
         /thumbHost\.destroyThumbnailLoop\(\)/.test(fnBody(kpc, 'function stopThumbTimer()')))
     const initK = kpc.slice(kpc.indexOf('async function init()'))
@@ -5358,6 +5363,66 @@ async function kickNewProgramsGroup() {
             judged.every(([, same]) => same), judged.filter(([, same]) => !same).map(([l]) => l).join(' / '))
         check('DF 判定: storage に無い番組は追撃しない', needsLiveThumbChase(undefined) === false)
 
+        // 追撃の受け持ち（両ページ共通・createLiveThumbChaser）を実際に動かす
+        {
+            const { createLiveThumbChaser } = await import('../src/services/newPrograms.js')
+            setStored([rec(20), rec(21, { onAirTime: { beginAt: old } }), rec(22, { thumbnailUrl: SHOT })])
+            // ⚠️ 問い合わせごとに返せるようにし、待ちには期限を付ける。重ねて聞く形に壊すと2回目の問い合わせが返らず、
+            //    検査ごと止まって結果が出なかった（変異検査で「途中で終わった」）。止まったら 'timeout' で不合格にする。
+            const releases = []
+            const asked = []
+            const chaser = createLiveThumbChaser(async (id) => { asked.push(id); await new Promise((r) => { releases.push(r) }); return detail })
+            let patchedIds = null
+            const p = chaser.chaseNew(['20', '21', '22'], getStoredList(), (ids) => { patchedIds = [...ids] })
+            const during = getStoredList()
+            const neededDuring = chaser.needed('20', during)
+            const oneDuring = await Promise.race([chaser.chaseOne('20', during), new Promise((r) => setTimeout(() => r('timeout'), 300))])
+            check('DF 🔴 描いた直後の追撃は、若くてサムネが空の番組だけ聞く', asked.join(',') === '20', asked.join(','))
+            check('DF 🔴 描いた直後の追撃が走っている番組は、サムネのループが重ねて聞かない',
+                neededDuring === false && oneDuring === false && asked.length === 1, `${neededDuring} / ${oneDuring} / ${asked.length}回`)
+            for (const r of releases) r()
+            await p
+            check('DF 取れた番組を知らせる（その場で描く）・保存にも入る',
+                JSON.stringify(patchedIds) === '["20"]' && getStoredList().find((x) => x.id === 'lv20').thumbnailUrl === SHOT, JSON.stringify(patchedIds))
+            setStored([rec(23)])
+            const chaser2 = createLiveThumbChaser(async () => undefined)
+            let patched2 = false
+            await chaser2.chaseNew(['23'], getStoredList(), () => { patched2 = true })
+            check('DF 取れなかった番組は知らせず、印は外れる（次の周期にまた聞ける）',
+                patched2 === false && chaser2.needed('23', getStoredList()) === true)
+        }
+
+        // --- ⑤ ニコ生ページも、描いた直後の始まったばかりの番組を追撃する（2026-12-04・利用者「ニコ生も取りに行きましょう」） ---
+        {
+            const { buildRenderHarness, wireUpdateManager } = await import('./render-harness.mjs')
+            const { AppState } = await import('../src/core/AppState.js')
+            const { LoadingManager } = await import('../src/managers/LoadingManager.js')
+            const { UpdateManager } = await import('../src/managers/UpdateManager.js')
+            const h = buildRenderHarness({ programsSort: 'newest' })
+            const { um, loadingManager } = wireUpdateManager({ AppState, LoadingManager, UpdateManager }, h)
+            try {
+                const NUM = '930001'
+                const shot = 'https://dlive.nicovideo.jp/live/930001/screenshot/1.jpg'
+                // notifybox にしか居ない、始まったばかりの番組（フォローAPIはまだ拾っていない・ライブサムネも無い）。サムネのループは動かさない
+                h.state.followPrograms = []
+                h.state.notifyRows = [{ id: NUM, title: '始まったばかり', community_name: '配信者', provider_type: 'community',
+                    thumbnail_url: 'https://secure-dcdn.cdn.nimg.jp/nicoaccount/usericon/1/1.jpg' }]
+                h.state.detailThumb = shot
+                const sid = await um.updateSidebar()
+                if (sid) loadingManager.finishSession(sid)
+                const recOf = () => getStoredList().find((x) => x.id === 'lv' + NUM)
+                const deadline = Date.now() + 1500
+                while (Date.now() < deadline && !(recOf() && recOf().thumbnailUrl)) await new Promise((r) => setTimeout(r, 10))
+                check('DF 🔴 ニコ生ページも、描いた直後の始まったばかりの番組をサムネのループを待たずに追撃する（kick.com と同じ）',
+                    h.state.calls.detail >= 1 && !!recOf() && recOf().thumbnailUrl === shot,
+                    `詳細API ${h.state.calls.detail}回 / 保存 ${recOf() && recOf().thumbnailUrl}`)
+            } finally {
+                um.destroyThumbnailLoop()
+                um.destroySidebarLoop()
+                h.restore()
+            }
+        }
+
         // --- ④ 判断は1箇所。両ページが同じ部品を使う ---
         const files = await listSrcFiles()
         const using = (re) => files.filter((f) => re.test(stripComments(readFileSync(f, 'utf8'))))
@@ -5373,8 +5438,18 @@ async function kickNewProgramsGroup() {
         check('DF 🔴 ニコ生ページは共通の和集合を使う',
             /_mergeSources\(notifyList, fetched\) \{\s*return mergeProgramSources\(notifyList, fetched, getProgramInfosFromStorage\);/.test(um))
         check('DF 🔴 ニコ生ページは共通の種蒔きを使う', /_seedNewProgramsToStorage\(programs\) \{\s*seedNewProgramsToStorage\(programs\);/.test(um))
-        check('DF 🔴 ニコ生ページは共通の追撃を使う（聞き方は自分で叩く詳細API）',
-            /_fetchLiveThumbIfPendingYoung\(id\) \{\s*await chaseLiveThumbIfYoung\(id, fetchProgramInfo\);/.test(um))
+        check('DF 🔴 ニコ生ページは共通の追撃の受け持ちを使う（聞き方は自分で叩く詳細API）',
+            /this\._thumbChaser = createLiveThumbChaser\(fetchProgramInfo\);/.test(um)
+            && /_fetchLiveThumbIfPendingYoung\(id\) \{\s*await this\._thumbChaser\.chaseOne\(id, getProgramInfosFromStorage\(\) \|\| \[\]\);/.test(um))
+        check('DF 🔴 ニコ生ページも、描いた直後の新しいニコ生のカードをその場で追撃する（kick.com と同じ・2026-12-04）',
+            /for \(const \[id, el\] of newElements\) if \(el\.getAttribute\('data-service'\) !== 'kick'\) newNicoIds\.push\(id\);/.test(um)
+            && /this\._thumbChaser\.chaseNew\(newNicoIds, getProgramInfosFromStorage\(\) \|\| \[\], \(patched\) => this\._drawChasedThumbs\(patched\)\)/.test(um))
+        {
+            const drawBody = um.slice(um.indexOf('_drawChasedThumbs(patched) {'), um.indexOf('sortProgramsInContainer(container) {'))
+            check('DF ニコ生ページは追撃で取れた絵を裏タブでも描く（表に戻ってから最大20秒アイコンのままにしない）',
+                /updateThumbnailsFromStorage\(programInfos, \{ onlyIds: patched \}\)/.test(drawBody) && !/_isBackgroundTab|document\.hidden/.test(drawBody),
+                `${drawBody.length} 文字`)
+        }
 
         const kick = src('kickPage.js')
         check('DF 🔴 kick.com は和集合を作ってから終わった番組を外す（ニコ生ページと同じ順番）',
@@ -5390,23 +5465,26 @@ async function kickNewProgramsGroup() {
             /if \(!nicoBothFailed\) seedNewProgramsToStorage\(nicoPrograms\)/.test(kick))
         check('DF 🔴 kick.com が保存するのはフォローAPIの結果だけ（前回値を書き戻して差分を 0 にしない）',
             /upsertProgramInfos\(nicoRes\.programs\)/.test(kick) && !/upsertProgramInfos\(nicoPrograms\)/.test(kick))
-        check('DF 🔴 kick.com の追撃は共通の関数・SW 経由の聞き方',
-            /chaseLiveThumbIfYoung\(id, fetchProgramDetailViaSw\)/.test(kick)
+        check('DF 🔴 kick.com の追撃は共通の受け持ち・SW 経由の聞き方',
+            /createLiveThumbChaser\(fetchProgramDetailViaSw\)/.test(kick)
             && /return \(await fetchProgramInfoViaSw\(liveId\)\)\.data/.test(kick))
         // 2026-12-02: サムネは番組ごとの更新になった（doc/09 項目DJ-6）。追撃は1枚ぶんの更新の中で行う。
         // 2026-12-02: サムネのループは共通の部品へ。kick.com の追撃は持ち主（thumbHost）の口の中にある。
         const thumbLoop = (kick.match(/const thumbHost = \{[\s\S]*?\n\}/) || [''])[0]
         check('DF （空振り防止）サムネの周期を取り出せている', thumbLoop.length > 200, `${thumbLoop.length} 文字`)
-        check('DF 🔴 kick.com はサムネの周期で追撃する', /await chaseOneNicoThumb\(id, stored\)/.test(thumbLoop))
+        check('DF 🔴 kick.com はサムネの周期で追撃する', /await nicoThumbChaser\.chaseOne\(id, stored\)/.test(thumbLoop))
         check('DF 🔴 kick.com は新しく立ったカードをその場で追撃する（20秒待たせない）',
             /chaseNewNicoThumbs\(newNicoIds, getProgramInfos\(\) \|\| \[\]\)/.test(kick) && /for \(const \[id, el\] of newElements\)/.test(kick))
         const chaseBody = (kick.match(/function chaseNewNicoThumbs\(ids, stored\) \{[\s\S]*?\n\}/) || [''])[0]
-        check('DF （空振り防止）追撃の関数を取り出せている', chaseBody.length > 200, `${chaseBody.length} 文字`)
+        check('DF kick.com の新着の追撃は共通の受け持ちに任せる', /nicoThumbChaser\.chaseNew\(ids, stored, \(patched\) =>/.test(chaseBody), `${chaseBody.length} 文字`)
+        const np = src('services/newPrograms.js')
+        const chaserBody = np.slice(np.indexOf('export function createLiveThumbChaser(fetchDetail) {'))
+        check('DF （空振り防止）共通の追撃の受け持ちを取り出せている', chaserBody.length > 300, `${chaserBody.length} 文字`)
         check('DF 🔴 追撃は番組ごとに重ねない（全体を1本のフラグで止めない＝新しいカードの追撃が捨てられない）',
-            /chasingThumbIds\.has\(id\)/.test(chaseBody) && /chasingThumbIds\.delete\(id\)/.test(chaseBody)
-            && !/^let chasing\w* = (false|true)/m.test(kick))
+            /if \(chasing\.has\(id\)\) return false/.test(chaserBody) && /chasing\.delete\(id\)/.test(chaserBody)
+            && !/^let chasing\w* = (false|true)/m.test(kick + np))
         check('DF 🔴 追撃の候補は部品の判定（needsLiveThumbChase）で先に絞る（番組ごとに storage を読まない）',
-            /needsLiveThumbChase\(byId\.get\(`lv\$\{id\}`\), now\)/.test(chaseBody))
+            /needsLiveThumbChase\(byId\.get\(`lv\$\{id\}`\), now\)/.test(chaserBody))
         check('DF 追撃は Kick のカードを対象にしない',
             /card\.getAttribute\('data-service'\) === 'kick'\) return/.test(thumbLoop))
     } finally {
