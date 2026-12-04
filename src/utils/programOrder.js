@@ -87,3 +87,34 @@ export function orderComparator(sortType) {
     if (sortType === 'recommend') return compareByWatchCount
     return compareByApiIndex
 }
+
+/**
+ * 新着順の基準の並び（放送開始が新しい順）を作る。**両ページ共通の1関数**（doc/09 項目DJ-13）。
+ * `data-api-index` はこの並びの位置を表す。
+ *
+ * - 同時刻は lv 番号の降順で決定的にする（安定ソート＝毎周期で順序が揺れない）
+ * - 時刻不明は末尾
+ * 🔴 以前は kick.com だけ「時刻だけで比べ、同時刻は入力順のまま」で、正時に始まる番組などで両ページの並びが違った。
+ * ⚠️ 元の配列は並べ替えない（コピーを返す）。
+ * @param {Array<object>} programs
+ * @returns {Array<object>}
+ */
+export function orderByBeginAtDesc(programs) {
+    const beginMs = (p) => {
+        const t = p && p.onAirTime && p.onAirTime.beginAt ? Date.parse(p.onAirTime.beginAt) : NaN
+        return Number.isFinite(t) ? t : -Infinity // 時刻不明は末尾へ
+    }
+    const lvNum = (p) => parseInt(String((p && p.id) || '').replace(/^lv/, ''), 10) || 0
+    return [...programs].sort((a, b) => {
+        // ⚠️ 両方とも時刻不明だと -Infinity - -Infinity = NaN。`if (d)` なら NaN も 0 も次のキーへ落ちる
+        //    （`d !== 0` だと NaN を返して「同じ」扱いになり、入力順のまま揺れる・2026-12-02 のレビュー）。
+        const d = beginMs(b) - beginMs(a)
+        if (d) return d
+        const n = lvNum(b) - lvNum(a)
+        if (n) return n
+        // 最後は id の文字列。Kick の id は lv 番号を持たないので、ここで決めないと同時刻の Kick どうしが入力順のまま。
+        const ia = String((a && a.id) || '')
+        const ib = String((b && b.id) || '')
+        return ia < ib ? 1 : (ia > ib ? -1 : 0)
+    })
+}

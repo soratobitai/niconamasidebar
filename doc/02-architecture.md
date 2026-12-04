@@ -160,7 +160,7 @@
 |-----------|------|----------------|
 | `main.js` | エントリ①。ニコ生の視聴ページ。初期化・イベント配線・各層への委譲・UI状態ブリッジ | （エントリのため export なし） |
 | `kickPage.js` | **エントリ②。kick.com 用**（動的登録）。サイドバーを `<html>` 直下へ差し込み、両サービスの番組を描画。ニコ生の取得（フォローAPI・notifybox・詳細API）は SW 経由。**ニコ生のリストの作り方（和集合・新着の種蒔き・ライブサムネの追撃・終了確認）はニコ生ページと同じ部品**（`services/newPrograms.js`・`services/endedPrograms.js`。doc/09 項目DE・DF） | （エントリのため export なし） |
-| `services/newPrograms.js` | **新しく始まった番組を早く出す（両ページ共通）。**notifybox とフォローAPIの和集合・新着の最小レコードの種蒔き・若い番組のライブサムネ追撃（doc/09 項目AD・AT・AZ・DF）。詳細APIの聞き方だけを受け取る | `mergeProgramSources`, `seedNewProgramsToStorage`, `chaseLiveThumbIfYoung` |
+| `services/newPrograms.js` | **新しく始まった番組を早く出す（両ページ共通）。**notifybox とフォローAPIの和集合・新着の最小レコードの種蒔き・若い番組のライブサムネ追撃（doc/09 項目AD・AT・AZ・DF）。詳細APIの聞き方だけを受け取る | `mergeProgramSources`, `seedNewProgramsToStorage`, `chaseLiveThumbIfYoung`, `createLiveThumbChaser`（追撃の受け持ち・描いた直後とループで共通） |
 | `services/endedPrograms.js` | **終了した番組を外す判断（両ページ共通）。**notifybox に居ない番組だけ詳細APIに聞き、`ended`／404 と確認できた番組を落とす（doc/09 項目BF-2・DE）。詳細APIの聞き方だけを受け取る | `EndedProgramFilter` |
 | `ui/permNotice.js` | kick.com のサイドバーの「アップデートで新しい許可が必要になりました」の判断・読み書き（doc/09 項目DE） | `shouldShowPermNotice`, `readMissingPermissions`, `readPermNoticeDismissed`, `savePermNoticeDismissed`, `PERM_NOTICE_KEY` |
 | `services/kickSource.js` | Kick の取得（SW へ依頼）と programInfo への写像、同接の平滑化。**`viewer_count` は同接なので `viewers` に入れない**（`concurrentViewers`）。`start_time` は UTC なので `+'Z'` を付けてパースする | `fetchKickPrograms`, `mapKickLivestreamToInfo`, `parseKickTimeToIso`（デバッグ用に `window.__testKickFetch` を配線） |
@@ -178,6 +178,10 @@
 | `render/sidebar.js` | 番組カードDOM生成・サムネ更新（コンテナ内全img対象）・サイドバー枠HTML・並べ替えFLIP | `makeProgramElement`, `calculateActivePoint`, `updateThumbnailsFromStorage`, `sortProgramsByActivePoint`, `flipReorder`, `buildSidebarShell`, `resolveLiveThumbnailBaseUrl`（provider別のライブサムネURL選定＝`computeNext`/`animatedThumbnail` 共用の純関数。※`handleThumbnailError` は内部関数、`makeProgramElement` から配線。旧 IntersectionObserver 可視限定は撤去済み） |
 | `ui/layout.js` | 視聴ページ本体側の幅調整・サイドバー幅→カラム数計算 | `adjustWatchPageChild`, `setProgramContainerWidth` |
 | `ui/sidebarControl.js` | サイドバー開閉・幅ドラッグ・root幅追従 | `createSidebarControl` |
+| `ui/sidebarWidth.js` | サイドバーの幅の上下限と、離した時に残す幅の判断（両ページ共通・doc/09 項目DJ-7・8） | `maxSidebarWidth`, `clampSidebarWidth`, `draggedWidthToKeep`, `PAGE_MIN_WIDTH` |
+| `ui/lineDrag.js` | 境目のドラッグ（pointer capture・動いたかを返す。両ページ共通） | `attachLineDrag` |
+| `utils/kickChannel.js` | kick.com のチャンネルの判定（自動移動とよく見る順で共通・doc/09 項目DK） | `KICK_SITE_PATHS`, `kickChannelSlugOf`, `kickChannelContextOf` |
+| `services/thumbLoop.js` | サムネ更新の常設ループ（両ページで1つ・doc/09 項目DJ）。期限の計算は `services/thumbSchedule.js` | `initThumbLoopState`, `installThumbLoop`, `thumbLoopMethods` |
 | `handlers/optionsHandler.js` | オプションフォームの初期反映・変更保存・ソート即時反映 | `setupOptionsHandler` |
 | `render/animatedThumbnail.js` 🧪 | 動くサムネ（実験・ホバー中のみ）。CORS＋canvas知覚ハッシュで重複排除しblobリングバッファに保持、ホバーで巡回表示 | `setAnimatedThumbnailEnabled`, `teardownAnimatedThumbnails` |
 | `services/animFrameStore.js` 🧪 | 動くサムネのフレーム永続化（IndexedDB, blob保存, TTL/件数掃除）。リロード/番組移動をまたいで復元 | `saveFrames`, `loadFrames`, `cleanupFrames` |
@@ -223,7 +227,8 @@ storage.js          ─> config/constants.js (maxSaveProgramInfos), utils/error.
 status.js           ─> （import なし。DOM のみ）
 sidebar.js          ─> config/constants.js (thumbnail* TTL)
 ui/layout.js        ─> （import なし。DOM/localStorage のみ）
-ui/sidebarControl.js─> config/constants.js (sidebarMinWidth), services/storage.js (setIsOpenSidebar/setSidebarWidth)
+ui/sidebarControl.js─> config/constants.js (nicoContentGap), services/storage.js (setIsOpenSidebar/setSidebarWidth), ui/sidebarWidth.js, ui/lineDrag.js, ui/placement.js
+ui/sidebarWidth.js  ─> config/constants.js (sidebarMinWidth)
 handlers/optionsHandler.js ─> services/storage.js (saveOptions)
 utils/sorting.js    ─> render/sidebar.js (sortProgramsByActivePoint)
 LoadingManager.js   ─> （import なし。AppState はコンストラクタ注入）
@@ -257,7 +262,7 @@ LoadingManager.js   ─> （import なし。AppState はコンストラクタ注
 | タイマー | 間隔 | 何をするか | 実装 |
 |---------|------|-----------|------|
 | **sidebar** | `updateProgramsInterval` 秒（既定120／設定30・60・120・180） | notifybox（リスト）とフォロー中ページの公開フロントJSON API（詳細）を**並列取得**し、詳細を storage へ upsert してから DOM を差分更新＋ソート | `UpdateManager._sidebarTick`（常設ループ） → `updateSidebar` |
-| **thumbnail** | 番組ごとに独立（基準 `updateThumbnailInterval` 秒＝既定20＋その回の作業時間） | **常設ループ1本**（`_thumbLoopTimer`）＋番組ごとの期限表（`_thumbDueAt` Map: id→次に更新してよい時刻）。`_thumbTick` が期限の来た1件を更新し、**完了してから** 20秒先へ期限を置き直す＝周期20秒＋作業時間で自然ドリフト。起動は setup で1回（`startThumbnailLoop`）、停止はページ離脱のみ（`destroyThumbnailLoop`）。**サイドバーを閉じても止まらず、tick が素通りする**。空＆若い（放送開始から `newProgramFastPollMs`=3分以内）user番組だけ各サイクルで詳細APIを1回追撃（`_fetchLiveThumbIfPendingYoung`）。動くサムネ②もここでプリロードした画像から給餌 | `UpdateManager.startThumbnailLoop` → `_refreshThumbSchedule` → `_thumbTick` |
+| **thumbnail** | 番組ごとに独立（基準 `updateThumbnailInterval` 秒＝既定20＋その回の作業時間） | **常設ループ1本**（`_thumbLoopTimer`）＋番組ごとの期限表（`_thumbDueAt` Map: id→次に更新してよい時刻）。`_thumbTick` が期限の来た1件を更新し、**完了してから** 20秒先へ期限を置き直す＝周期20秒＋作業時間で自然ドリフト。起動は setup で1回（`startThumbnailLoop`）、停止はページ離脱のみ（`destroyThumbnailLoop`）。**サイドバーを閉じても止まらず、tick が素通りする**。空＆若い（放送開始から `newProgramFastPollMs`=3分以内）user番組だけ各サイクルで詳細APIを1回追撃（`_fetchLiveThumbIfPendingYoung`）。動くサムネ②もここでプリロードした画像から給餌 | `UpdateManager.startThumbnailLoop` → `_refreshThumbSchedule` → `_thumbTick`（実体は `services/thumbLoop.js`。kick.com も同じループ） |
 | **autoNext**（自動移動） | イベント駆動 | 視聴中番組の終了を DOM 監視し、条件を満たせばモーダル→カウントダウン→次番組へ遷移。変更なし | `AutoNextManager.startWatcher` → `observeProgramEnd` |
 
 - **2ループとも開閉で起動/停止しない。** どちらも setup で1回だけ開始する常設ループで、閉じている間は tick が `isOpen` を見て素通りする（doc/09 AB-2・AE）。停止するのはページ離脱時（`cleanup` → `destroySidebarLoop` / `destroyThumbnailLoop`）だけ。`stopAllTimers()`（サイドバー閉）が触るのは**自動移動のキャンセルだけ**。

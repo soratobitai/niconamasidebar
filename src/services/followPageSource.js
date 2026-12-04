@@ -180,9 +180,14 @@ async function fetchOnePage(offset) {
     }
     const json = await res.json()
     const data = json && json.data
+    // 🔴 **形が違う応答を「0件」にしないこと**（2026-12-02 のレビュー）。放送中0件でカードを消すようにしたので、
+    //    programs の配列が無い応答（メンテナンスの JSON・仕様変更）を0件と読むと、全部のカードが消える。失敗として扱う。
+    if (!data || !Array.isArray(data.programs)) {
+        throw new Error('follow api: programs がない応答')
+    }
     return {
-        programs: (data && Array.isArray(data.programs)) ? data.programs : [],
-        total: (data && typeof data.total === 'number') ? data.total : null,
+        programs: data.programs,
+        total: typeof data.total === 'number' ? data.total : null,
     }
 }
 
@@ -195,9 +200,13 @@ async function fetchOnePage(offset) {
  *    large1280x720ThumbnailUrl も）。通常はフォローAPIの programProvider / socialGroup で埋まるので、
  *    ここに落ちてくるのは応答が想定と違うときだけ。
  * 全番組には叩かない（対象の少数だけ・上限あり）＝旧方式の「全番組×詳細API」の重さを避けて穴だけ埋める。
+ *
+ * 🔴 **kick.com も同じ関数を使う**（doc/09 項目DJ-12）。違うのは詳細APIの聞き方（SW 経由）だけ。
+ *    以前は kick.com に無く、名前やサムネが空の番組が空のまま並んでいた。
  * @param {Array<object>} programs - map済みの内部 programInfo 配列（破壊的に補完する）
+ * @param {(liveId: string) => Promise<object|undefined>} [fetchDetail] 詳細APIの `data` を返す関数。取れなければ undefined
  */
-async function fillMissingDetails(programs) {
+export async function fillMissingDetails(programs, fetchDetail = fetchProgramInfo) {
     // 穴は2種類だけ:「サムネが空」または「配信者名が空」。providerType 別に条件を分けない
     // （旧実装は channel のときだけ名前の空を見ていたが、channel は名前が埋まるので発火せず、
     //   逆に名前が空の user は拾えなかった。実測上どちらもほぼ起きないが、条件を狭く書く理由が無い）。
@@ -207,7 +216,7 @@ async function fillMissingDetails(programs) {
     if (targets.length === 0) return
     await Promise.all(targets.map(async (p) => {
         try {
-            const detail = await fetchProgramInfo(String(p.id).replace(/^lv/, ''))
+            const detail = await fetchDetail(String(p.id).replace(/^lv/, ''))
             if (!detail) return
             // 配信者名/アイコン（フォローAPIの programProvider / socialGroup で埋まらなかった時だけ）
             const co = detail.contentOwner
@@ -353,6 +362,10 @@ export async function fetchFollowedProgramsViaPage() {
                 if (id && !seen.has(id)) { seen.add(id); all.push(p) }
             }
             if (all.length >= total) break   // total まで取り切った
+        }
+        // 🔴 **件数（total）があるのに1件も取れなかったら失敗**（2026-12-02 のレビュー）。0件と読むと全部のカードが消える。
+        if (all.length === 0 && Number.isFinite(total) && total > 0) {
+            throw new Error(`follow api: total ${total} なのに番組が0件`)
         }
         // 🔴 **写像する前に来場者数を新しくする**（doc/09 項目CT）。一覧APIの watchCount は
         //    30〜45秒 遅く、しかも約60秒に1回しか動かない。live2 は15秒ごとに動く。

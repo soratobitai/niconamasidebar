@@ -531,8 +531,17 @@ async function fetchNicoFollowed() {
         } catch (e) {
             return { ok: false, reason: 'parse' }
         }
-        const list = json && json.data && Array.isArray(json.data.programs) ? json.data.programs : []
-        if (list.length === 0) break
+        // 🔴 **形が違う応答・件数があるのに空の応答を「0件」にしないこと**（2026-12-02 のレビュー）。
+        //    途中のページで失敗した時の partial は、受け取る kick.com が失敗として扱う（ニコ生ページの followPageSource と同じ結果）。
+        //    放送中0件でカードを消すようにしたので、0件と読むと kick.com のニコ生のカードが全部消える。
+        if (!json || !json.data || !Array.isArray(json.data.programs)) {
+            return programs.length ? { ok: true, programs, partial: true } : { ok: false, reason: 'parse' }
+        }
+        const list = json.data.programs
+        if (list.length === 0) {
+            if (page === 0 && typeof json.data.total === 'number' && json.data.total > 0) return { ok: false, reason: 'parse' }
+            break
+        }
         programs.push(...list)
         // 1ページに満たなければ最後のページ。
         if (list.length < NICO_PAGE_LIMIT) break

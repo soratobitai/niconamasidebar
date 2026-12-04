@@ -41,6 +41,9 @@ const TOLERANCE_PX = 2
 const MIN_W = 60
 const MIN_H = 24
 
+/** 自動移動のモーダルの id（AutoNextManager が作る）。押す対象から外す。 */
+const AUTO_NEXT_MODAL_ID = 'auto_next_modal'
+
 /**
  * 🔴 これより左に居るものは**触らない。**
  *    画面外へ退避している引き出し（`left: -300px` で待機し、開く時に 0 へ来る類）を
@@ -116,6 +119,10 @@ export function isNudgeCandidate(el, cs, rect, sidebarRootId) {
     if (!cs || cs.position !== 'fixed') return false
     if (el.id === sidebarRootId) return false
     if (typeof el.closest === 'function' && el.closest('#' + sidebarRootId)) return false
+    // 🔴 **自動移動のモーダル（この拡張の要素）は押さない**（doc/09 項目DJ-17）。
+    //    画面全体を覆う暗幕なので、押すとサイドバーの右へずれ、サイドバーだけ暗くならずに操作できてしまう。
+    //    ニコ生ページと同じく、サイドバーごと覆う（重なり順は kickPage.css で上げてある）。
+    if (el.id === AUTO_NEXT_MODAL_ID) return false
     if (!rect || rect.width < MIN_W || rect.height < MIN_H) return false
     return true
 }

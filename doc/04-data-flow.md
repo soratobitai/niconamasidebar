@@ -81,7 +81,7 @@
     - `_refreshDetailsViaScrape()`（メソッド名は据え置き。実体はスクレイプではなくJSON API取得）… `fetchFollowedProgramsViaPage()` が **フォロー中ページの公開フロントJSON API**（`GET .../front/api/pages/follow/v1/programs?status=onair&offset=<0始まりページ番号>&limit=100`、`credentials:'include'`、応答 `{ data: { programs, total } }`）を **`offset=0,1,2,…` とページングループ**して放送中フォロー番組の**全詳細**を得て `upsertProgramInfos()` で `localStorage.programInfos` へ一括 upsert（`_fetchedAt` 付与）。各番組は `mapApiProgramToInfo()` で内部 programInfo 形へ写像（`beginAt`(ms)→`onAirTime.beginAt` ISO ／ `watchCount`→viewers ／ `commentCount`→comments ／ providerType `community`→`'user'`）。失敗時（未ログイン/仕様変更/通信エラー）は何もしない＝その周は詳細が古いまま（**フォールバックしない**）。
 30. **2つの取得元は和集合**（`_mergeSources`）。notifybox にしか無い番組も、フォローAPIにしか無い番組も**両方出す**。
     - **失敗系は既存DOM維持**: **両方**失敗した時だけ `#api_error`（ログイン誘導）を出し、カウントだけ更新して return。片方でも取れていれば描画する。
-    - 和集合が空（取得成功・放送中0件）の時もカードは消さず、件数だけ 0 にする（⚠️ ヘッダとカード数が食い違う。[09 項目AN](./09-gotchas-and-techdebt.md)）。
+    - 和集合が空（取得成功・放送中0件）の時は、カードを全部外して件数を 0 にする（両ページ・2026-12-02 に「残す」から変えた。[09 項目AN・DJ-9](./09-gotchas-and-techdebt.md)）。
     - 🔴 **世代チェック**: 入口で `++this._renderGen` を採番し、取得の `await` 明けに `myGen !== this._renderGen` なら**描画せず降りる**。取得結果は「取得を始めた時刻のスナップショット」なので、後から始まった取得が先に着地していた場合、古い方が描画すると**その数秒間に始まった新番組を削除検知が消してしまう**（[09 項目AP](./09-gotchas-and-techdebt.md)）。
 31. **詳細 upsert 後の storage を読む**（`getProgramInfos()`）→ リスト各番組を `lv{id}` で突き合わせ。
     - 既存カードは**その場更新**（`active-point`／`data-api-index`／タイトル／リンク先／配信者名／アイコン／静止サムネの戻り先 `data-src`）。DOMは動かさない。新規は `makeProgramElement`。⚠️ 旧実装はタイトルとリンク先しか更新せず、後から埋まった配信者名/アイコンが反映されなかった（[09 項目AK](./09-gotchas-and-techdebt.md)）。
@@ -103,12 +103,13 @@
 **2ループとも `setup()` で1回だけ起動する常設ループ**（`startSidebarLoop` / `startThumbnailLoop`）。停止はページ離脱時（`cleanup` → `destroySidebarLoop` / `destroyThumbnailLoop`）だけで、**サイドバーを閉じても止まらない**（tick が `isOpen` を見て素通りする）。`stopAllTimers()`（サイドバー閉）が触るのは自動移動のキャンセルだけ。詳細取得キュー（旧 `todo`）は撤去済み。
 
 ### 5.1 thumbnail（常設ループ1本＋番組ごとの期限表。基準20秒＋作業時間）
-35. `startThumbnailLoop()` … **常設ループ1本**（`_thumbLoopTimer`）を起動する。番組ごとの「次に更新してよい時刻」の表（`_thumbDueAt` Map）が唯一の正で、`_syncThumbDueAt()` が新規カードに初回期限を配り、消えたカードの期限を捨てる。**初回位相は周期内へ均等配置**する（同時起動だとドリフトが原理的に成立しないため）。
-    - **1回ぶん `_thumbTick()`**: `isOpen` → **背景タブ** → 期限の来た最古の1件、の順で判定 → 空＆若い番組なら詳細API追撃（`_fetchLiveThumbIfPendingYoung`。A1統合）→ その番組の `<img>` を1件更新し画像の読み込み完了を待つ（`_updateOneThumbnailAndWait`。`updateThumbnailsFromStorage` の **`onSettled`** シグナルで検知）→ **完了してから** `now + 20秒` へ期限を置き直す。**周期＝20秒＋その回の作業時間**なので、読み込み時に一斉に始まっても少しずつ自然にズレる（ドリフト＝一斉切替を避けるUX要望）。⚠️ 素通りした周は基準間隔ぶん待つこと（期限が過去のままだと0ms再帰で**2秒間に180回**回る＝doc/09 項目AE）。
+35. `startThumbnailLoop()` … **常設ループ1本**（`_thumbLoopTimer`）を起動する。番組ごとの「次に更新してよい時刻」の表（`_thumbDueAt` Map）が唯一の正で、`_syncThumbDueAt()` が新規カードに初回期限を配り、消えたカードの期限を捨てる。初回は**均等配置しない**（2026-08-01 の利用者判断）。読み込み直後・手動更新中は「今＋周期」、途中で増えたカードは「今すぐ」（「読み込み直後」は印 `_thumbFirstAssignPending` で持つ。期限表が空かでは決めない）。作ったばかりのカードは作る時に新しい絵を読んでいるので、TTL の間は取り直さない（`dataset.freshAt`）。ループの実体は `services/thumbLoop.js`（kick.com と共通・2026-12-02）。
+    - **1回ぶん `_thumbTick()`**: `isOpen` → **背景タブ** → 期限の来た最古の1件、の順で判定 → その番組を `_updateOneThumbnailAndWait` で1件処理する。中で空＆若い番組なら詳細API追撃（`_fetchLiveThumbIfPendingYoung`。A1統合・**追撃も2周期の見張りの中**）→ `<img>` を1件更新し画像の読み込み完了を待つ（`updateThumbnailsFromStorage` の **`onSettled`** シグナルで検知）→ **完了してから** `now + 20秒` へ期限を置き直す。**周期＝20秒＋その回の作業時間**なので、読み込み時に一斉に始まっても少しずつ自然にズレる（ドリフト＝一斉切替を避けるUX要望）。⚠️ 素通りした周は基準間隔ぶん待つこと（期限が過去のままだと0ms再帰で**2秒間に180回**回る＝doc/09 項目AE）。
     - `updateThumbnail` は `isInserting` 中スキップ → `getProgramInfos()` → `updateThumbnailsFromStorage`。**保存済みの安定したライブサムネURL＋キャッシュバスターで `<img>` を差し替えるだけ**（`onlyIds` でその番組だけ）。定期の全件 `updateThumbnail()` 呼び出しは撤去（一斉感を無くすため。読み込み時の一斉更新は `performManualUpdate` が担う）。
     - TTL10秒・失敗時指数バックオフ（2s〜60s）、`new Image()` プリロード成功時のみ差し替え（フリッカ防止）。動くサムネ②もここでプリロードした画像から給餌される。画像がハングしても基準間隔の2倍で安全にタイムアウトして前進。
     - **A1（空サムネのライブサムネ追撃）は各サイクルに統合**（`_fetchLiveThumbIfPendingYoung`）。user・非会員・ライブサムネ空かつ `onAirTime.beginAt` が `newProgramFastPollMs`=3分以内の若い番組だけ、そのサイクル内で詳細API(`fetchProgramInfo`)を1回追撃し、取れたら `patchProgramThumbnail` でサムネ欄だけをマージ更新。3分超の空番組は追撃せずスクレイプ `fillMissingDetails`（60〜180秒）に委譲。旧「別建てA1バッチ `_retryPendingLiveThumbnails`／8回打ち切り／10件/回上限（`THUMB_RETRY_MAX_ATTEMPTS`/`THUMB_RETRY_MAX_PER_CYCLE`）」は撤去済み。同時実行の自前上限は無し（ブラウザの同一ホスト同時接続~6本で自然に律速）。
-    - 新規/削除カードは `_refreshThumbSchedule()` → `_syncThumbDueAt()`（`updateSidebar` 末尾で呼ぶ）が期限表を追従させる。停止は `destroyThumbnailLoop()`（`cleanup`＝ページ離脱**のみ**。サイドバーを閉じても止めない）。
+    - 新規/削除カードは `_refreshThumbSchedule()` → `_syncThumbDueAt()`（`updateSidebar` 末尾で呼ぶ）が期限表を追従させる。
+    - 描いた直後の新しいニコ生のカードのうち、若くてライブサムネが空の番組は、ループの番を待たずに `createLiveThumbChaser` の `chaseNew` が追撃する（kick.com と同じ・2026-12-04）。停止は `destroyThumbnailLoop()`（`cleanup`＝ページ離脱**のみ**。サイドバーを閉じても止めない）。
     - タブが非表示（`document.hidden`）の間は**画像更新を行わず次の期限だけ置き直す**（rAF が止まり `onSettled` が来ないため）。可視復帰後は通常サイクルへ戻り、一斉更新は `performManualUpdate` が担う（フェーズ6）。
 
 ### 5.2 sidebar（既定 `updateProgramsInterval`＝120秒・自己再帰 setTimeout。設定で30/60/120/180秒）

@@ -332,7 +332,9 @@ async function d6Static() {
         hasVis ? '⚠ 可視判定が混入している。裏タブでリスト取得が止まる＝仕様変更' : '可視判定なし')
 
     // サムネ側にだけ document.hidden があること（取り違えて消していないかの裏返し）
-    const thumbHasHidden = /_isBackgroundTab/.test(um.slice(um.indexOf('async _thumbTick'), um.indexOf('async _thumbTick') + 3000))
+    // 2026-12-02: サムネのループは services/thumbLoop.js の1つ（kick.com と共通）へ移した。そちらを見る。
+    const loopD6 = readFileSync(new URL('../src/services/thumbLoop.js', import.meta.url), 'utf8')
+    const thumbHasHidden = /_isBackgroundTab/.test(loopD6.slice(loopD6.indexOf('async _thumbTick'), loopD6.indexOf('_updateOneThumbnailAndWait(id) {')))
     check('D6 サムネ側の document.hidden は残っている（消し違えていない）', thumbHasHidden)
 
     // visibilitychange リスナーが src 全体で0件であること
@@ -510,9 +512,11 @@ async function r1(cards = 4, cycleSec = 2, workMs = 200) {
 
     // 世代トークンが消えていること（構造の保証）
     const { readFileSync } = await import('fs')
+    // ループは services/thumbLoop.js へ移した（2026-12-02）。両方を見る（UpdateManager だけ見ていると何も確かめていない）。
     const src = readFileSync(new URL('../src/managers/UpdateManager.js', import.meta.url), 'utf8')
+        + readFileSync(new URL('../src/services/thumbLoop.js', import.meta.url), 'utf8')
     check('R-1 サムネ側の世代トークン・番組ごとタイマーが消えている',
-        !/_thumbGen|_thumbTimers|_scheduleThumbCycle/.test(src),
+        /_thumbLoopTimer/.test(src) && !/_thumbGen|_thumbTimers|_scheduleThumbCycle/.test(src),
         '_thumbGen / _thumbTimers / _scheduleThumbCycle の残存なし')
 }
 
@@ -637,9 +641,13 @@ async function recommendOrder() {
     check('CM 🔴 ⑤ SPA の突き合わせでは arrivedByAutoNext を見ない',
         !/ownerKey !== lastCountedOwnerKey[\s\S]{0,200}?arrivedByAutoNext/.test(kpc),
         'あれは「来た時」の話。ずっと true なので、後で自分で選んだ分まで数えなくなる')
+    // ⚠️ 固定幅（{0,200}）で見ないこと。間の行が少し長くなっただけで、順序は正しいのに落ちた（2026-12-02）。init の中で位置を比べる。
+    const initForMark = kpc.slice(kpc.indexOf('async function init()'))
+    const iMark = initForMark.indexOf('lastCountedOwnerKey = firstOwnerKey')
+    const iRecon = initForMark.indexOf('\n    startReconciler()')
     check('CM ⑤ 最初のチャンネルの印は突き合わせを始める前に置く',
-        /lastCountedOwnerKey = currentOwnerKeyOnKickPage\(\)[\s\S]{0,200}?startReconciler\(\)/.test(kpc),
-        '印が空のまま回ると、飛んできた先を数えてしまう')
+        iMark >= 0 && iRecon >= 0 && iMark < iRecon,
+        `印 ${iMark} / 突き合わせ ${iRecon}。印が空のまま回ると、飛んできた先を数えてしまう`)
     // 🔴 **リロードだけを弾くこと。** 「そのタブで既に見た相手」を弾く形にすると、
     //    同じ配信者を続けて開いた時まで弾かれ、**何回開いても増えない**（実機で発覚）。
     check('CM ⑥ リロードでは数えない', /isPageReload/.test(wh))
@@ -1191,6 +1199,8 @@ async function newProgramThumb() {
         await run()
         const img = h.dom.getById('888').querySelector('.program_thumbnail_img')
         img.src = 'https://old/thumb.jpg'   // 前の絵を表示中ということにする
+        // 前からあるカードとして扱う（作ったばかりのカードは TTL の間は取り直さない・makeProgramElement の freshAt）
+        delete img.dataset.freshAt
 
         // 給餌フックが**永久に返らない**（IndexedDB が応答しない環境の再現）
         sb.setAnimThumbnailFeed({ isEnabled: () => true, ingest: () => new Promise(() => {}) })
@@ -1219,13 +1229,21 @@ async function newProgramThumb() {
         check('AZ ② 種は最小レコード（ライブサムネ空・user 扱い）',
             !!seed && seed.thumbnailUrl === '' && seed.providerType === 'user')
 
-        // 追撃が実際に詳細APIを叩き、取れたサムネが storage に入るか
+        // 2026-12-04: 描いた直後にも追撃する（両ページ共通の受け持ち）。この周期は詳細APIにスクショがまだ無いので取れない。
+        // その追撃が終わるのを待つ（追撃中はループが重ねて聞かないので、待たずに呼ぶとループの追撃を確かめられない）。
+        const storedNow = () => JSON.parse(globalThis.localStorage.getItem('programInfos') || '[]')
+        const settleBy = Date.now() + 1000
+        while (Date.now() < settleBy && !um._thumbChaser.needed('777', storedNow())) await sleep(10)
+        check('AZ ② （空振り防止）描いた直後の追撃は詳細APIを1回叩き、スクショが無いので取れずに終わった',
+            h.state.calls.detail === 1 && um._thumbChaser.needed('777', storedNow()) === true, `${h.state.calls.detail} 回`)
+
+        // ループの追撃（取れなかった番組を次の周期にもう一度）が実際に詳細APIを叩き、取れたサムネが storage に入るか
         h.state.detailThumb = 'https://dlive.nicovideo.jp/live/777/screenshot/1.jpg'
         await um._fetchLiveThumbIfPendingYoung('777')
-        const after = JSON.parse(globalThis.localStorage.getItem('programInfos') || '[]').find((i) => i.id === 'lv777')
+        const after = storedNow().find((i) => i.id === 'lv777')
         check('AZ ② 🔴 フォローAPIを待たずにライブサムネを取得できる',
             !!after && after.thumbnailUrl === h.state.detailThumb, after ? after.thumbnailUrl : '(レコード無し)')
-        check('AZ ② そのために詳細APIを1回だけ叩いた', h.state.calls.detail === 1, `${h.state.calls.detail} 回`)
+        check('AZ ② ループの追撃は詳細APIを1回だけ叩いた（描いた直後の1回と合わせて2回）', h.state.calls.detail === 2, `${h.state.calls.detail} 回`)
         h.restore()
     }
 }
@@ -1339,6 +1357,8 @@ async function twoDisplayPaths() {
         h.state.notifyRows = []
         h.state.followPrograms = Array.from({ length: 12 }, (_, i) => apiProgram({ id: `lv70${i}`, beginAtMs: T - i * 1000 }))
         await run()
+        // 前からあるカードとして扱う（作ったばかりのカードは TTL の間は取り直さない・makeProgramElement の freshAt）
+        for (const c of h.dom.container.children) { const im = c.querySelector('.program_thumbnail_img'); if (im) delete im.dataset.freshAt }
         let live = 0
         const holders = []
         const RealImage = globalThis.Image
@@ -1867,8 +1887,8 @@ async function programEndConfirmation() {
 
     // ⑪ 🔴 **全員404は信じない。** id の作り方やAPIのパスが変わると全部が揃って404になる。
     //    それを「全部終わった」と読むと**カードが一斉に消える**。失敗の方向は非対称なので疑う側へ倒す。
-    //    ⚠️ **生き残る番組を1つ残すこと。** 全部消すと `combined.length === 0` の分岐
-    //       （放送中0件の周期は既存DOMを維持する）に入り、**ガードを壊しても同じ結果になる**。
+    //    ⚠️ **生き残る番組を1つ残すこと。** 全部消すと「放送中0件」の周期になり（今は全部のカードを外す・項目DJ-9）、
+    //       **ガードを壊しても同じ結果になる**。
     //       2026-08-17 に実際この形で書いてしまい、ガードを外しても鳴らなかった。
     h.state.followPrograms = [prog(840, 60), prog(841, 40), prog(842, 20), prog(843, 10), prog(844, 5)]
     h.state.notifyRows = [row(840), row(841), row(842), row(843), row(844)]
@@ -1883,8 +1903,8 @@ async function programEndConfirmation() {
 
     // ⑪-2 ただし**3件未満では判定しない**。1〜2件だけ終わって消えるのは普通に起きるので、
     //      ここで疑うと「終わった番組が消えない」を作り込むことになる。
-    //      ⚠️ **生き残る番組を1つ残すこと。** 全部消すと `combined.length === 0` の分岐
-    //         （放送中0件の周期は既存DOMを維持する）に入り、消えたかどうかを判定できない。
+    //      ⚠️ **生き残る番組を1つ残すこと。** 全部消すと「放送中0件」の周期になり（今は全部のカードを外す・項目DJ-9）、
+    //         ガードで消えたのか0件で消えたのかを判定できない。
     h.state.followPrograms = [prog(850, 60), prog(851, 30), prog(852, 10)]
     h.state.notifyRows = [row(850), row(851), row(852)]
     h.state.notFoundIds = new Set()
@@ -2393,6 +2413,8 @@ async function taintedFrameNotFed() {
             isMemberOnly: false, onAirTime: { beginAt: new Date().toISOString() },
         }, { loadingImageURL: 'l.gif', watchPageBaseUrl: 'https://live.nicovideo.jp/watch/' })
         container.appendChild(card)
+        // 前からあるカードとして扱う（作ったばかりのカードは TTL の間は取り直さない・makeProgramElement の freshAt）
+        delete card.querySelector('.program_thumbnail_img').dataset.freshAt
 
         const infos = [{
             id: 'lv1', providerType: 'user',
@@ -3221,7 +3243,8 @@ async function r7() {
     // --- 破棄が片道になっていないか（再武装の入口があるか） ---
     const um = rd('managers/UpdateManager.js')
     const resetFn = um.slice(um.indexOf('resetSidebarSchedule() {'), um.indexOf('resetSidebarSchedule() {') + 600)
-    const refreshFn = um.slice(um.indexOf('_refreshThumbSchedule() {'), um.indexOf('_refreshThumbSchedule() {') + 600)
+    const loopR7 = rd('services/thumbLoop.js') // サムネのループは共通の部品へ移した（2026-12-02）
+    const refreshFn = loopR7.slice(loopR7.indexOf('_refreshThumbSchedule() {'), loopR7.indexOf('_deferThumbsForManualUpdate() {'))
     check('R-7 サイドバーループに再武装の入口がある', /_sidebarLoopStopped/.test(resetFn))
     check('R-7 サムネループにも再武装の入口がある', /_thumbLoopStopped/.test(refreshFn))
 
@@ -3376,8 +3399,16 @@ async function r5() {
         rawCount(/appState\.isLoading\(\)/g) === 1, `${rawCount(/appState\.isLoading\(\)/g)} 箇所`)
 
     // --- 表のとおりか ---
-    const sidebarTick = body('async _sidebarTick()', 'async _thumbTick()')
-    const thumbTick = body('async _thumbTick()', '_fetchLiveThumbIfPendingYoung(id)')
+    // ⚠️ 終わりは「次のメソッド」（2026-12-04 のレビュー）。以前の終わり（async _thumbTick()）はループを thumbLoop.js へ移した時に
+    //    UpdateManager から無くなり、固定幅（2500字）に落ちて performManualUpdate の頭まで読んでいた。
+    const sidebarTick = body('async _sidebarTick()', 'async performManualUpdate()')
+    check('R-5 （空振り防止）リスト更新の tick を次のメソッドの手前で切り出せている',
+        um.indexOf('async performManualUpdate()') > um.indexOf('async _sidebarTick()') && sidebarTick.length > 300
+        && !/performManualUpdate/.test(sidebarTick.replace('async _sidebarTick()', '')), `${sidebarTick.length} 文字`)
+    // 2026-12-02: サムネのループは services/thumbLoop.js の1つ（kick.com と共通）へ移した。tick はそちらを見る。
+    const loopR5 = readFileSync(new URL('../src/services/thumbLoop.js', import.meta.url), 'utf8')
+    const thumbTick = loopR5.slice(loopR5.indexOf('async _thumbTick()'), loopR5.indexOf('_updateOneThumbnailAndWait(id) {'))
+    check('R-5 （空振り防止）サムネの tick を共通のループから取り出せている', thumbTick.length > 500, `${thumbTick.length} 文字`)
     const updThumb = body('updateThumbnail(force, onComplete', 'updateThumbnailsFromStorage(programInfos')
 
     check('R-5 リスト更新は「閉じているか」を見る', /_isSidebarOpen\(\)/.test(sidebarTick))
@@ -3883,6 +3914,1219 @@ async function unwrapWrappedThumbnail() {
 }
 
 /**
+ * DI: kick.com のサイドバーの見た目をニコ生ページと揃える（2026-12-02・利用者報告「吹き出しの幅などが違う」）。
+ *
+ * サイドバーの CSS は書体・行の高さ・box-sizing などを自分では決めず、置かれたページの値を受け継ぐ。
+ * kick.com では Tailwind の土台を受けて、202要素で約700件の違いがあった（scripts/compare-sidebar-styles.mjs で実測）。
+ * kickPage.css の2つの指定（`:where` で包んだ打ち消し）で0件になった。ここではその指定が残っていることを縛る。
+ * ⚠️ 本物の見た目の比較は本物のサイトが要るので、ここでは行わない（手で走らせる道具: scripts/compare-sidebar-styles.mjs）。
+ */
+async function kickStyleParityGroup() {
+    console.log('=== DI kick.com のサイドバーの見た目をニコ生ページと揃える ===')
+    const { readFileSync } = await import('fs')
+    const css = stripCssComments(readFileSync(new URL('../src/styles/kickPage.css', import.meta.url), 'utf8'))
+    const mainCss = stripCssComments(readFileSync(new URL('../src/styles/main.css', import.meta.url), 'utf8'))
+    // 2026-12-02 のレビュー: 自動移動のモーダル（body 直下＝箱の外）も同じ打ち消しの対象にした
+    const rootRule = (css.match(/:where\(#niconamasidebar-kick-root, #auto_next_modal\)\s*\{([^}]*)\}/) || [])[1] || ''
+    const descRule = (css.match(/:where\(#niconamasidebar-kick-root, #auto_next_modal\)\s*:where\(\*,\s*\*::before,\s*\*::after\)\s*\{([^}]*)\}/) || [])[1] || ''
+    check('DI 🔴 箱そのものの書体・行の高さ・文字色をブラウザの既定に戻す（ニコ生ページで受け継ぐ値と同じ）',
+        /font:\s*initial/.test(rootRule) && /color:\s*initial/.test(rootRule) && /-webkit-font-smoothing:\s*auto/.test(rootRule),
+        rootRule.replace(/\s+/g, ' ').slice(0, 120) || '見つからない')
+    check('DI 🔴 中の全要素は Kick の土台を打ち消してブラウザの既定に戻す（all: revert）',
+        /all:\s*revert/.test(descRule), descRule.replace(/\s+/g, ' ') || '見つからない')
+    // 打ち消しの指定（all: revert / font: initial を含むブロック）の選択子が、全部 :where で始まること
+    const blocks = [...css.matchAll(/([^{}]+)\{([^}]*)\}/g)].map((m) => ({ sel: m[1].trim(), body: m[2] }))
+    const resetBlocks = blocks.filter((b) => /all:\s*revert|font:\s*initial/.test(b.body))
+    // 括弧の外のカンマだけで区切る（`:where(*, *::before)` の中のカンマで切らない）
+    const splitTop = (sel) => {
+        const out = []; let depth = 0; let cur = ''
+        for (const ch of sel) {
+            if (ch === '(') depth++
+            if (ch === ')') depth--
+            if (ch === ',' && depth === 0) { out.push(cur); cur = '' } else cur += ch
+        }
+        out.push(cur)
+        return out.map((s) => s.trim())
+    }
+    check('DI （空振り防止）打ち消しの指定を2つ拾えている', resetBlocks.length === 2, resetBlocks.map((b) => b.sel).join(' / '))
+    check('DI 🔴 打ち消しは :where で包む（詳細度 0＝こちらが明示した指定には必ず負ける）',
+        resetBlocks.every((b) => splitTop(b.sel).every((s) => s.startsWith(':where(#niconamasidebar-kick-root, #auto_next_modal)')
+            && !/#niconamasidebar-kick-root|#auto_next_modal/.test(s.replace(/^:where\(#niconamasidebar-kick-root, #auto_next_modal\)/, '')))),
+        resetBlocks.map((b) => b.sel).join(' / '))
+    check('DI 🔴 自動移動のモーダルの外枠も Kick の土台（box-sizing・枠線）を戻す',
+        /:where\(#auto_next_modal\)\s*\{[^}]*box-sizing:\s*content-box[^}]*border:\s*0 none/.test(css),
+        'モーダルは箱の外（body 直下）なので、以前はニコ生ページと81か所違っていた')
+    check('DI 🔴 打ち消しはニコ生ページの CSS に入れない（ニコ生ページは元からブラウザの既定値）',
+        !/all:\s*revert/.test(mainCss) && !/font:\s*initial/.test(mainCss))
+    // 🔴 中の全要素へ max-width を書かない（吹き出しの 260px などを消していた・利用者報告「幅が違う」）
+    const allDescMaxWidth = blocks.filter((b) => /max-width/.test(b.body)
+        && b.sel.split(',').some((s) => /#niconamasidebar-kick-root\s+\*\s*$/.test(s.trim())))
+    check('DI 🔴 kick.com の箱の中の全要素へ max-width を書かない（こちらが付けた最大幅まで消える）',
+        allDescMaxWidth.length === 0, allDescMaxWidth.map((b) => b.sel).join(' / '))
+}
+
+/**
+ * DJ: ニコ生ページと kick.com ページの違いを無くす（2026-12-02・利用者依頼「すべて直してください」）。
+ *
+ * 棚卸しの表は doc/09 項目DJ。違いの多くは「片方にだけ書いた」写し漏れだったので、
+ * **判断を共通の関数に出して両ページから呼ぶ**形に寄せ、ここでは
+ *   (1) 共通の関数の振る舞い（実際に呼んで確かめる）
+ *   (2) 両ページがその関数を使っていること（自前の書き直しが無いこと）
+ * を縛る。
+ */
+async function pageParityGroup() {
+    console.log('=== DJ ニコ生ページと kick.com ページの違いを無くす ===')
+    const { readFileSync } = await import('fs')
+    const rd = (f) => readFileSync(new URL('../src/' + f, import.meta.url), 'utf8')
+    const um = stripComments(rd('managers/UpdateManager.js'))
+    const kpc = stripComments(rd('kickPage.js'))
+    const mn = stripComments(rd('main.js'))
+    const ctrl = stripComments(rd('ui/sidebarControl.js'))
+    // トップレベルの関数の本体（次の列0の `}` まで）。
+    const fnBody = (src, header) => {
+        const i = src.indexOf(header)
+        if (i < 0) return ''
+        const m = /\r?\n\}\r?\n/.exec(src.slice(i))
+        return m ? src.slice(i, i + m.index + m[0].length) : ''
+    }
+
+    // --- DJ-1: Kick 連携 OFF（権限なし）の周期は Kick を空にする。取得失敗は据え置く ---
+    const { kickProgramsForCycle } = await import('../src/services/kickSource.js')
+    const prev = [{ id: 'kick:a' }]
+    const now1 = [{ id: 'kick:b' }]
+    check('DJ-1 取れた周期はその結果', kickProgramsForCycle({ ok: true, programs: now1 }, prev) === now1)
+    check('DJ-1 🔴 権限なし（連携OFF）の周期は空（前回の Kick を据え置かない）',
+        Array.isArray(kickProgramsForCycle({ ok: false, reason: 'no-permission' }, prev))
+        && kickProgramsForCycle({ ok: false, reason: 'no-permission' }, prev).length === 0,
+        '据え置くと OFF にしても次の周期に Kick のカードが戻ってくる')
+    check('DJ-1 取得に失敗した周期は前回を据え置く（点滅させない）',
+        kickProgramsForCycle({ ok: false, reason: 'network' }, prev) === prev
+        && kickProgramsForCycle(null, prev) === prev)
+    check('DJ-1 前回が無ければ空', Array.isArray(kickProgramsForCycle({ ok: false }, undefined)) && kickProgramsForCycle({ ok: false }, undefined).length === 0)
+    check('DJ-1 🔴 両ページが同じ関数で決める（自前の三項演算を書かない）',
+        /kickProgramsForCycle\(kickResult, this\._kickPrograms\)/.test(um)
+        && /kickProgramsForCycle\(kickRes, lastKickPrograms\)/.test(kpc)
+        && !/kickRes\.ok \? kickRes\.programs/.test(kpc) && !/kickResult\.ok \? kickResult\.programs/.test(um))
+
+    // --- DJ-2・3・7: ニコ生ページの他タブ同期 ---
+    check('DJ-2 🔴 sidebarControl はモジュールの変数（onChanged から見える）',
+        /^let sidebarControl = null;/m.test(mn) && /^ {4}sidebarControl = createSidebarControl\(/m.test(mn)
+        && !/const sidebarControl = /.test(mn),
+        'setup の中の const だと、他タブで置き方を変えた時に ReferenceError で同じ onChanged の残りも止まる')
+    check('DJ-3 🔴 他タブの開閉を受けない（kick.com と同じ）', !/changes\.isOpenSidebar/.test(mn),
+        '受けると、kick.com で閉じただけで開いて見えるニコ生タブの更新が止まる')
+    const widthBranch = (mn.match(/if \(changes\.sidebarWidth\) \{[\s\S]*?\n {4}\}/) || [''])[0]
+    check('DJ-7 🔴 他タブで変えた幅をこのタブの画面にも当てる',
+        /sidebarControl\.applyWidthFromOtherTab\(changes\.sidebarWidth\.newValue\)/.test(widthBranch),
+        widthBranch.replace(/\s+/g, ' ').slice(0, 160) || '見つからない')
+    const fromOther = fnBody(ctrl.replace(/^ {4}/gm, ''), 'function applyWidthFromOtherTab(px)')
+    const lineDragSrc = stripComments(rd('ui/lineDrag.js'))
+    check('DJ-7 （空振り防止）applyWidthFromOtherTab を取り出せている', fromOther.length > 100, `${fromOther.length} 文字`)
+    check('DJ-7 掴んでいる最中は当てない・上下限に収める',
+        /if \(lineDrag && lineDrag\.isDragging\(\)\) return/.test(fromOther) && /state\.sidebarWidth\.value = displayWidth\(\)/.test(fromOther))
+
+    // --- DJ-8: 境目のドラッグは両ページとも pointer capture・同じ上下限 ---
+    const { clampSidebarWidth, maxSidebarWidth, PAGE_MIN_WIDTH } = await import('../src/ui/sidebarWidth.js')
+    const { sidebarMinWidth } = await import('../src/config/constants.js')
+    check('DJ-8 下限は sidebarMinWidth', clampSidebarWidth(10, 1600, 20) === sidebarMinWidth)
+    check('DJ-8 上限はページ本体に最低幅を残す', clampSidebarWidth(5000, 1600, 20) === 1600 - 20 - PAGE_MIN_WIDTH
+        && maxSidebarWidth(1600, 20) === 1600 - 20 - PAGE_MIN_WIDTH, String(clampSidebarWidth(5000, 1600, 20)))
+    check('DJ-8 狭い画面でも下限を割らない', clampSidebarWidth(500, 300, 20) === sidebarMinWidth)
+    check('DJ-8 数でない値は下限', clampSidebarWidth(NaN, 1600, 20) === sidebarMinWidth)
+    check('DJ-8 🔴 ドラッグの掴み方は共通の部品1つ（ui/lineDrag.js）で、両ページがそれを使う（写しを持たない）',
+        /attachLineDrag\(elems\.sidebar_line, \{/.test(ctrl) && /attachLineDrag\(line, \{/.test(kpc)
+        && !/setPointerCapture|lostpointercapture|mousemove|mouseup/.test(ctrl) && !/setPointerCapture|lostpointercapture/.test(kpc),
+        '2026-12-02 のレビュー: 写しは片方だけ直る形でずれていく')
+    // 2: 動かさずに離しただけでは保存しない（共通の部品を偽の要素で実際に動かす）
+    {
+        const { attachLineDrag } = await import('../src/ui/lineDrag.js')
+        const savedDoc = globalThis.document
+        const docListeners = {}
+        globalThis.document = { documentElement: {
+            addEventListener: (t, fn) => { docListeners[t] = fn }, removeEventListener: (t) => { delete docListeners[t] } } }
+        try {
+            const lineListeners = {}
+            const line = { setPointerCapture() {}, addEventListener: (t, fn) => { lineListeners[t] = fn }, removeEventListener: (t) => { delete lineListeners[t] } }
+            const ends = []
+            attachLineDrag(line, { canStart: () => true, onStart() {}, onMove() {}, onEnd: (moved) => ends.push(moved) })
+            const down = (x) => lineListeners.pointerdown({ button: 0, clientX: x, pointerId: 1, target: { id: 'sidebar_line' }, preventDefault() {}, stopPropagation() {} })
+            down(100); docListeners.pointerup()
+            down(100); lineListeners.pointermove({ clientX: 140 }); docListeners.pointerup()
+            down(100); lineListeners.pointermove({ clientX: 140 }); lineListeners.pointermove({ clientX: 100 }); lineListeners.lostpointercapture()
+            check('DJ-8 🔴 掴んで動かさずに離した時は「動いていない」と伝える（保存させない）', ends[0] === false, JSON.stringify(ends))
+            check('DJ-8 動かして離した時は「動いた」と伝える', ends[1] === true, JSON.stringify(ends))
+            check('DJ-8 行って戻った時も「動いた」と伝える（残すかどうかは離した時の判断・draggedWidthToKeep が決める）', ends[2] === true, JSON.stringify(ends))
+        } finally {
+            globalThis.document = savedDoc
+        }
+    }
+    // --- 離した時に設定の幅として残す値（両ページ共通の1関数・4回目のレビュー） ---
+    const { draggedWidthToKeep } = await import('../src/ui/sidebarWidth.js')
+    const keepCases = [
+        [{ startWidth: 440, endWidth: 440, rawEnd: 440, preferred: 800, maxWidth: 440 }, null, '動いていない'],
+        [{ startWidth: 440, endWidth: 440, rawEnd: 440, preferred: 800, maxWidth: 440 }, null, '行って戻った'],
+        [{ startWidth: 440, endWidth: 440, rawEnd: 490, preferred: 800, maxWidth: 440 }, null, '上限に押し当てただけ（設定のほうが広い）'],
+        [{ startWidth: 400, endWidth: 440, rawEnd: 480, preferred: 800, maxWidth: 440 }, null, '上限まで広げて押し当てた（設定のほうが広い）'],
+        [{ startWidth: 300, endWidth: 440, rawEnd: 480, preferred: 300, maxWidth: 440 }, 440, '狭い設定から上限まで広げた'],
+        [{ startWidth: 440, endWidth: 400, rawEnd: 400, preferred: 800, maxWidth: 440 }, 400, '狭めた'],
+    ]
+    const keepBad = keepCases.filter(([p, want]) => draggedWidthToKeep(p) !== want)
+    check('DJ-8 🔴 離した時に残す幅: 動いていない・戻した・上限に押し当てただけなら設定を変えない／狭めた・広げた分は残す',
+        keepBad.length === 0, keepBad.map(([p, w, name]) => `${name}: ${draggedWidthToKeep(p)}（期待 ${w}）`).join(' / ') || '一致')
+    check('DJ-8 🔴 両ページとも、離した時に共通の1関数で決めてから保存する（掴んでいる間に設定の幅を書き換えない）',
+        /draggedWidthToKeep\(\{ startWidth, endWidth: lastWidth, rawEnd: lastRaw,/.test(ctrl) && /draggedWidthToKeep\(\{ startWidth, endWidth, rawEnd: lastRaw,/.test(kpc)
+        && !/preferredWidth = /.test(fnBody(ctrl.replace(/^ {4}/gm, ''), 'function enableSidebarLine()').split('onEnd:')[0])
+        && !/applyWidth\(/.test(fnBody(kpc, 'function enableSidebarLineDrag(root)')),
+        'クリックの手ぶれだけで狭い窓の表示幅が設定として残った（4回目のレビュー）')
+    check('DJ-8 🔴 kick.com は掴んでいる間の表示を dragWidth で持つ（他タブから届いた幅で表示が飛ばない）',
+        /if \(dragWidth !== null\) return dragWidth/.test(fnBody(kpc, 'function currentWidth()'))
+        && /dragWidth = clampSidebarWidth\(lastRaw, window\.innerWidth, kickContentGap\)/.test(kpc) && /dragWidth = null/.test(kpc))
+    // ニコ生ページの境目を実際に掴んで動かす（偽の要素・本物の sidebarControl と共通の部品）。症状そのものを再現して縛る
+    {
+        const { createSidebarControl } = await import('../src/ui/sidebarControl.js')
+        const saved = { window: globalThis.window, document: globalThis.document, raf: globalThis.requestAnimationFrame, arrow: globalThis.sidebar_arrow, chrome: globalThis.chrome }
+        const el = () => ({ style: {}, offsetWidth: 0, classList: { add() {}, remove() {}, contains: () => false }, addEventListener() {}, removeEventListener() {} })
+        const lineL = {}
+        const docL = {}
+        const line = { style: {}, classList: { add() {}, remove() {} }, setPointerCapture() {},
+            addEventListener: (t, fn) => { lineL[t] = fn }, removeEventListener: (t) => { delete lineL[t] } }
+        const elems = { root: el(), sidebar: el(), sidebar_container: el(), sidebar_line: line }
+        const win = { innerWidth: 1600 }
+        const savedWidths = []
+        globalThis.window = win
+        globalThis.document = {
+            documentElement: { style: { setProperty() {} }, classList: { contains: () => false },
+                addEventListener: (t, fn) => { docL[t] = fn }, removeEventListener: (t) => { delete docL[t] } },
+            defaultView: { getComputedStyle: (e) => ({ width: e.style.width }) },
+        }
+        globalThis.requestAnimationFrame = () => 0
+        globalThis.sidebar_arrow = el()
+        globalThis.chrome = { storage: { local: { set: (o) => { if ('sidebarWidth' in o) savedWidths.push(o.sidebarWidth) } } } }
+        try {
+            const state = { sidebarWidth: { value: 800 }, isOpenSidebar: { value: true } }
+            const ctl = createSidebarControl(elems, state)
+            ctl.enableSidebarLine()
+            const shown = () => parseInt(elems.sidebar.style.width, 10)
+            const drag = (moves) => {
+                lineL.pointerdown({ button: 0, clientX: 500, pointerId: 1, target: { id: 'sidebar_line' }, preventDefault() {}, stopPropagation() {} })
+                for (const x of moves) lineL.pointermove({ clientX: 500 + x })
+                docL.pointerup()
+            }
+            const wideAgain = () => { win.innerWidth = 1600; ctl.refitWidth(); return shown() }
+            // ① 狭い窓でクリックの手ぶれ（横に動かない pointermove）→ 広げても設定の幅（800）に戻る
+            win.innerWidth = 700; ctl.closeSidebar(); ctl.openSidebar()
+            const narrowShown = shown()
+            drag([0, 0])
+            const afterJitter = wideAgain()
+            // ② 狭い窓で上限に押し当てる（広げようとしただけ）→ 設定を縮めない・保存しない
+            win.innerWidth = 700; ctl.refitWidth()
+            drag([30, 60])
+            const afterPinned = wideAgain()
+            // ③ 掴んでいる最中に他タブから 900 が届く → 表示は飛ばない・離したら 900 に揃う
+            win.innerWidth = 1600; ctl.refitWidth()
+            lineL.pointerdown({ button: 0, clientX: 500, pointerId: 1, target: { id: 'sidebar_line' }, preventDefault() {}, stopPropagation() {} })
+            ctl.applyWidthFromOtherTab(900)
+            const duringDrag = shown()
+            docL.pointerup()
+            const afterOther = shown()
+            // ④ 本当に狭めた → 残して保存する
+            drag([-100])
+            const afterNarrowed = wideAgain()
+            check('DJ-8 （空振り防止）狭い窓では収めて表示している', narrowShown === 700 - 260, String(narrowShown))
+            check('DJ-8 🔴 狭い窓で境目をクリックしただけ（手ぶれ）なら、広げた時に設定の幅へ戻る', afterJitter === 800, String(afterJitter))
+            check('DJ-8 🔴 狭い窓で上限に押し当てただけなら、設定の幅を縮めない', afterPinned === 800, String(afterPinned))
+            check('DJ-8 🔴 掴んでいる最中は他タブの幅で表示が飛ばず、離したらそちらに揃う', duringDrag === 800 && afterOther === 900, `掴んでいる間 ${duringDrag} / 離した後 ${afterOther}`)
+            check('DJ-8 本当に狭めた分は残す', afterNarrowed === 800, `${afterNarrowed}（他タブの 900 から -100）`)
+            check('DJ-8 🔴 保存したのは本当に動かした1回だけ', JSON.stringify(savedWidths) === '[800]', JSON.stringify(savedWidths))
+        } finally {
+            globalThis.window = saved.window
+            globalThis.document = saved.document
+            globalThis.requestAnimationFrame = saved.raf
+            globalThis.sidebar_arrow = saved.arrow
+            globalThis.chrome = saved.chrome
+        }
+    }
+    const mnState = stripComments(rd('main.js'))
+    check('DJ-8 🔴 ニコ生ページの表示している幅は1つ（列数の計算と画面が同じ幅を見る）',
+        /get value\(\) \{ return appState\.sidebar\.width; \}/.test(mnState) && /set value\(v\) \{ appState\.sidebar\.width = v; \}/.test(mnState)
+        && /if \(!sidebarControl\) appState\.sidebar\.width = width;/.test(mnState),
+        '別々だと、狭い窓で画面は収めた幅・列数は収める前の幅になり、列数が行ったり来たりした（3回目のレビュー）')
+    check('DJ-8 🔴 共通の部品は pointer capture で掴み、終わりを3経路で受けて1回で畳む',
+        /setPointerCapture\(e\.pointerId\)/.test(lineDragSrc) && /line\.addEventListener\('lostpointercapture', end\)/.test(lineDragSrc)
+        && /addEventListener\('pointerup', end\)/.test(lineDragSrc) && /addEventListener\('pointercancel', end\)/.test(lineDragSrc)
+        && /if \(!dragging\) return/.test(lineDragSrc) && !/mousemove|mouseup/.test(lineDragSrc))
+    check('DJ-8 🔴 ニコ生ページは開く時（読み込み時を含む）に保存された幅を今の画面に収める',
+        /function openSidebar\(\) \{[\s\S]{0,500}?state\.sidebarWidth\.value = displayWidth\(\)[\s\S]{0,40}?applySidebarWidth\(state\.sidebarWidth\.value\)/.test(ctrl),
+        '広い窓の kick.com で保存した幅が来ると、ページ本体の幅が負になる')
+    check('DJ-8 🔴 capture が取れない時は動きをページ全体で受ける（5px の線の上だけで追わない）',
+        /try \{ line\.setPointerCapture\(e\.pointerId\) \} catch \(err\) \{ moveTarget = document\.documentElement \}/.test(lineDragSrc)
+        && /moveTarget\.addEventListener\('pointermove', move\)/.test(lineDragSrc)
+        && /moveTarget\.removeEventListener\('pointermove', move\)/.test(lineDragSrc)
+        && !/line\.addEventListener\('pointermove'/.test(lineDragSrc))
+    check('DJ-8 ニコ生ページの余白は constants の1つ（ローカルに数字を持たない）',
+        /import \{ nicoContentGap \} from '\.\.\/config\/constants\.js'/.test(ctrl) && !/NICO_CONTENT_GAP|- 20\b/.test(ctrl))
+    check('DJ-8 🔴 両ページの幅は同じ上下限（clampSidebarWidth）',
+        /clampSidebarWidth\(lastRaw, window\.innerWidth, nicoContentGap\)/.test(ctrl)
+        && /clampSidebarWidth\(Number\(options\.sidebarWidth\) \|\| defaultOptions\.sidebarWidth, window\.innerWidth, kickContentGap\)/.test(fnBody(kpc, 'function currentWidth()')))
+    // 🔴 設定の幅を、画面に合わせて縮めた値で上書きしないこと（2026-12-02・利用者報告「ニコ生側で設定より狭く開く。リロードで直る」）
+    check('DJ-8 🔴 kick.com は設定の幅を縮めずに覚える（上下限は表示する時だけ）',
+        !/clampSidebarWidth/.test(fnBody(kpc, 'function applyWidth(width)')) && /options\.sidebarWidth = Number\(width\) \|\| defaultOptions\.sidebarWidth/.test(fnBody(kpc, 'function applyWidth(width)')))
+    check('DJ-8 kick.com は表示する幅が変わったら列数も合わせ直す（定期の突き合わせ）',
+        /if \(shownWidth !== lastShownWidth\) \{[\s\S]{0,160}?setProgramContainerWidth\(null, shownWidth\)/.test(fnBody(kpc, 'function startReconciler()')))
+    // ニコ生ページは実際に動かす: 画面が狭い時に開き、広くしてから開き直す（利用者の症状そのもの）
+    {
+        const { createSidebarControl } = await import('../src/ui/sidebarControl.js')
+        const saved = { window: globalThis.window, document: globalThis.document, raf: globalThis.requestAnimationFrame, arrow: globalThis.sidebar_arrow }
+        const el = () => ({ style: {}, offsetWidth: 0, classList: { add() {}, remove() {}, contains: () => false }, addEventListener() {}, removeEventListener() {} })
+        const elems = { root: el(), sidebar: el(), sidebar_container: el(), sidebar_line: el() }
+        const win = { innerWidth: 1600 }
+        globalThis.window = win
+        globalThis.document = { documentElement: { style: { setProperty() {} }, classList: { contains: () => false } } }
+        globalThis.requestAnimationFrame = () => 0
+        globalThis.sidebar_arrow = el()
+        try {
+            const state = { sidebarWidth: { value: 500 }, isOpenSidebar: { value: true } }
+            const ctl = createSidebarControl(elems, state)
+            const shown = () => parseInt(elems.sidebar.style.width, 10)
+            win.innerWidth = 1600; ctl.openSidebar()
+            const normal = shown()
+            win.innerWidth = 600; ctl.closeSidebar(); ctl.openSidebar()   // 画面が一時的に狭い時に開く
+            const narrow = shown()
+            win.innerWidth = 1600; ctl.closeSidebar(); ctl.openSidebar()  // 広くなってから開き直す
+            const reopened = shown()
+            win.innerWidth = 600; ctl.closeSidebar(); ctl.openSidebar()
+            win.innerWidth = 1600; ctl.refitWidth()                       // 開いたまま広くなる（resize）
+            const refit = shown()
+            win.innerWidth = 600; ctl.applyWidthFromOtherTab(700)         // 狭い時に他タブから 700 が届く
+            win.innerWidth = 1600; ctl.refitWidth()
+            const fromOther = shown()
+            check('DJ-8 （空振り防止）普段は設定の幅で開く', normal === 500, String(normal))
+            check('DJ-8 （空振り防止）狭い画面では収めて開く', narrow === 600 - 260, String(narrow))
+            check('DJ-8 🔴 狭い画面で開いた後でも、広い画面で開き直せば設定の幅に戻る（リロード不要）', reopened === 500, String(reopened),)
+            check('DJ-8 🔴 開いたまま画面が広くなったら設定の幅へ戻る', refit === 500, String(refit))
+            check('DJ-8 🔴 他タブから届いた幅も、狭い画面で縮めた値で覚えない', fromOther === 700, String(fromOther))
+        } finally {
+            globalThis.window = saved.window
+            globalThis.document = saved.document
+            globalThis.requestAnimationFrame = saved.raf
+            globalThis.sidebar_arrow = saved.arrow
+        }
+    }
+    const mnSrc = stripComments(rd('main.js'))
+    check('DJ-8 ニコ生ページは画面の大きさが変わったら幅を収め直す（resize）',
+        /const onResizeHandler = debounce\(\(\) => \{[\s\S]{0,120}?sidebarControl\.refitWidth\(\)/.test(mnSrc))
+
+    // --- DJ-9・13・14: kick.com の描画 ---
+    const inner = fnBody(kpc, 'async function refreshProgramsInner(')
+    check('DJ （空振り防止）kick.com の描画を取り出せている', inner.length > 2000, `${inner.length} 文字`)
+    const iOrder = inner.indexOf('orderByBeginAtDesc(combined)')
+    // 2026-12-02 利用者決定: 取得に成功して0件なら、両ページともカードを消す（残すと終わった番組へ自動移動した）。
+    // 動きはニコ生ページの描画の検査（「放送中0件」）が実際に動かして見る。ここは両ページに早抜けが無いことを縛る。
+    check('DJ-9 🔴 放送中0件（取得成功）の周期はカードを消す（両ページとも早抜けで残さない）',
+        !/combined\.length === 0/.test(inner) && !/combined\.length === 0/.test(um),
+        '早抜けで残すと、フォロー中が全部終わった時に終わった番組が並び続け、自動移動がそこへ飛ぶ')
+    const { orderByBeginAtDesc } = await import('../src/utils/programOrder.js')
+    const T = '2026-12-02T10:00:00+09:00'
+    const progs = [
+        { id: 'lv100', onAirTime: { beginAt: T } },
+        { id: 'kick:x', onAirTime: {} },
+        { id: 'lv300', onAirTime: { beginAt: T } },
+        { id: 'lv200', onAirTime: { beginAt: '2026-12-02T11:00:00+09:00' } },
+    ]
+    const ordered = orderByBeginAtDesc(progs).map((p) => p.id).join(',')
+    check('DJ-13 🔴 新しい順・同時刻は lv 番号の降順・時刻不明は末尾', ordered === 'lv200,lv300,lv100,kick:x', ordered)
+    check('DJ-13 元の配列は並べ替えない', progs.map((p) => p.id).join(',') === 'lv100,kick:x,lv300,lv200')
+    // 時刻不明どうし・同時刻の Kick どうしも入力順に頼らず決まる（2026-12-02 のレビュー）
+    const tieA = [{ id: 'lv5', onAirTime: {} }, { id: 'lv9', onAirTime: {} }]
+    const tieK = [{ id: 'k100', onAirTime: { beginAt: T } }, { id: 'k200', onAirTime: { beginAt: T } }]
+    const ord = (list) => orderByBeginAtDesc(list).map((p) => p.id).join(',')
+    check('DJ-13 🔴 時刻不明どうしも lv 番号の降順（NaN で「同じ」にしない）',
+        ord(tieA) === 'lv9,lv5' && ord(tieA.slice().reverse()) === 'lv9,lv5', `${ord(tieA)} / ${ord(tieA.slice().reverse())}`)
+    check('DJ-13 🔴 同時刻の Kick どうしも入力順によらず同じ並び',
+        ord(tieK) === ord(tieK.slice().reverse()), `${ord(tieK)} / ${ord(tieK.slice().reverse())}`)
+    check('DJ-13 🔴 両ページが同じ関数で並べる（kick.com に自前の時刻比較を書かない）',
+        /return orderByBeginAtDesc\(programs\)/.test(um) && iOrder >= 0
+        && !/\.sort\(\(a, b\) => \{[\s\S]{0,200}?beginAt/.test(kpc))
+    check('DJ-14 🔴 kick.com もカード1枚ずつ try で囲む（1件の失敗で周期の描画を止めない）',
+        /ordered\.forEach\(\(data, apiIndex\) => \{[\s\S]*?try \{\s*const id = cardIdOf\(data\)[\s\S]*?\} catch \(e\) \{/.test(inner))
+
+    // --- DJ-6: サムネの期限の決め方（両ページ共通） ---
+    const ts = await import('../src/services/thumbSchedule.js')
+    const { kickThumbnailInterval } = await import('../src/config/constants.js')
+    const el = (id, svc) => ({ id, getAttribute: (k) => (k === 'data-service' ? svc : null) })
+    check('DJ-6 Kick のカードは Kick の周期', ts.thumbCycleMsFor(el('k', 'kick'), 20000) === kickThumbnailInterval * 1000)
+    check('DJ-6 ニコ生のカード・要素なしは基準の周期', ts.thumbCycleMsFor(el('1', null), 20000) === 20000 && ts.thumbCycleMsFor(null, 20000) === 20000)
+    {
+        const due = new Map([['gone', 5]])
+        ts.syncThumbDueTable(due, [el('1', null), el('k', 'kick')], { now: 1000, deferNew: true, cycleMsFor: (e) => ts.thumbCycleMsFor(e, 20000) })
+        check('DJ-6 読み込み直後・手動更新中は新しいカードを1周期先へ（同じ絵を2回取らない）',
+            due.get('1') === 21000 && due.get('k') === 1000 + kickThumbnailInterval * 1000, JSON.stringify([...due]))
+        check('DJ-6 消えたカードの期限は捨てる', !due.has('gone'))
+        ts.syncThumbDueTable(due, [el('1', null), el('k', 'kick'), el('2', null)], { now: 2000, deferNew: false, cycleMsFor: () => 20000 })
+        check('DJ-6 途中で増えたカードはすぐ・既にあるカードは動かさない', due.get('2') === 2000 && due.get('1') === 21000)
+    }
+    {
+        const due = new Map([['a', 100], ['b', 50], ['c', 9999]])
+        check('DJ-6 期限が来ているうち一番古いもの', ts.pickDueThumb(due, new Set(), 1000) === 'b')
+        check('DJ-6 取得中は選ばない', ts.pickDueThumb(due, new Set(['b']), 1000) === 'a')
+        check('DJ-6 期限が来ていなければ選ばない', ts.pickDueThumb(new Map([['c', 9999]]), new Set(), 1000) === null)
+        check('DJ-6 🔴 取得中の期限は寝る時間に数えない（0ms 再起床の無限ループを作らない）',
+            ts.thumbNextDelayMs(new Map([['a', 0], ['b', 5000]]), new Set(['a']), 1000, 20000) === 4000)
+        check('DJ-6 期限切れはすぐ・空なら1周期・遠い期限でも1周期以内',
+            ts.thumbNextDelayMs(new Map([['a', 0]]), new Set(), 1000, 20000) === 0
+            && ts.thumbNextDelayMs(new Map(), new Set(), 1000, 20000) === 20000
+            && ts.thumbNextDelayMs(new Map([['a', 999999]]), new Set(), 1000, 20000) === 20000)
+    }
+    const loopSrc = stripComments(rd('services/thumbLoop.js'))
+    check('DJ-6 🔴 サムネのループ（共通の部品）は共通の関数で期限を決める',
+        /syncThumbDueTable\(this\._thumbDueAt, container\.children/.test(loopSrc)
+        && /pickDueThumb\(this\._thumbDueAt, this\._thumbInFlight, Date\.now\(\)\)/.test(loopSrc)
+        && /thumbNextDelayMs\(this\._thumbDueAt, this\._thumbInFlight/.test(loopSrc)
+        && /thumbCycleMsFor\(el, this\._currentThumbCycleMs\(\)\)/.test(loopSrc))
+    check('DJ-6 🔴 ニコ生ページは共通のループを使う（自前のループを持たない）',
+        /installThumbLoop\(UpdateManager\.prototype\)/.test(um) && /initThumbLoopState\(this\)/.test(um)
+        && !/async _thumbTick\(\)/.test(um) && !/_syncThumbDueAt\(\) \{/.test(um))
+    // 2026-12-02: kick.com のサムネのループは共通の部品（services/thumbLoop.js）を使う形にした。
+    //    ループの性質（番組ごと・終わった時点＋周期・素通りは1周期空ける・2周期で前へ進む・止めたら待ちを終わらせる）は
+    //    ニコ生ページの検査（R-1 など）が本物の UpdateManager で確かめている＝同じ1つのコードを確かめている。
+    //    ここでは「kick.com がそれを使っていること」と「口が正しいこと」を縛る。
+    check('DJ-6 🔴 kick.com も共通のループを使う（自前のループを持たない）',
+        /initThumbLoopState\(thumbHost\)/.test(kpc) && /installThumbLoop\(thumbHost\)/.test(kpc)
+        && !/pickDueThumb|syncThumbDueTable|\bthumbNextDelayMs\(|\bthumbDueAt\b|function thumbTick|async _thumbTick/.test(kpc),
+        '以前は手で写したループを持ち、写しの側だけで不具合が出た（4回目のレビュー）')
+    const hostSrc = (kpc.match(/const thumbHost = \{[\s\S]*?\n\}/) || [''])[0]
+    check('DJ-6 （空振り防止）kick.com の口を取り出せている', hostSrc.length > 300, `${hostSrc.length} 文字`)
+    check('DJ-6 🔴 kick.com の口: 開いているか・背景か・生きているか・手動更新中か・周期・器',
+        /_isSidebarOpen: \(\) => isOpen,/.test(hostSrc) && /_isBackgroundTab: \(\) => !!document\.hidden,/.test(hostSrc)
+        && /_thumbIsAlive: \(\) => extensionAlive\(\),/.test(hostSrc) && /_thumbIsManualUpdating: \(\) => manualRefreshing,/.test(hostSrc)
+        && /_currentThumbCycleMs: \(\) => nicoThumbCycleMs\(\),/.test(hostSrc)
+        && /_thumbContainer: \(\) => document\.getElementById\('liveProgramContainer'\),/.test(hostSrc))
+    check('DJ-6 🔴 kick.com の1枚の更新は onlyIds で絞り、Kick をデータに足す（素の URL へ戻さない）',
+        /updateThumbnailsFromStorage\(withKickPrograms\(stored\), \{ onlyIds: new Set\(\[id\]\), onSettled \}\)/.test(hostSrc)
+        && /return lastKickPrograms\.length \? stored\.concat\(lastKickPrograms\) : stored/.test(fnBody(kpc, 'function withKickPrograms(stored)'))
+        && (kpc.match(/stored\.concat\(lastKickPrograms\)/g) || []).length === 1,
+        'Kick を足す決まりは withKickPrograms の1つ（以前は4か所に写してあった・レビュー）')
+    check('DJ-6 🔴 kick.com はニコ生のカードだけ追撃する（追撃は共通のループが更新の前に待つ）',
+        /if \(!card \|\| card\.getAttribute\('data-service'\) === 'kick'\) return/.test(hostSrc) && /await nicoThumbChaser\.chaseOne\(id, stored\)/.test(hostSrc))
+    check('DJ-6 kick.com は1枚につき保存データを1回だけ読む（追撃しない時は、追撃の前に読んだものを共通のループ経由で更新へ渡す）',
+        /if \(!nicoThumbChaser\.needed\(id, stored\)\) return stored/.test(hostSrc)
+        && /await nicoThumbChaser\.chaseOne\(id, stored\)\s*\n\s*return undefined/.test(hostSrc)
+        && /const stored = prepared \|\| getProgramInfos\(\) \|\| \[\]/.test(hostSrc) && !/storedForThumb/.test(kpc),
+        '🔴 追撃した時は渡さない（時間がかかる間に保存データが新しくなる。古い読み込みで更新するとライブサムネが静止画へ戻った）')
+    const loopOne = loopSrc.slice(loopSrc.indexOf('_updateOneThumbnailAndWait(id) {'))
+    // ⚠️ `if (done) return;` は finish の中にもある。追撃の行より後ろのものを探すこと（最初の1つは finish の中）
+    const iGuard = loopOne.indexOf('guard = setTimeout(finish')
+    const iChase = loopOne.indexOf('await this._fetchLiveThumbIfPendingYoung(id)')
+    const iDone = iChase >= 0 ? loopOne.indexOf('if (done) return;', iChase) : -1
+    const iUpdate = loopOne.indexOf('this._thumbUpdateOne(id, finish, prepared)')
+    check('DJ-6 🔴 共通のループは、追撃も見張り（2周期）の中で待ち、追撃の後・見張りが切れていなければ1枚を更新する',
+        iGuard >= 0 && iGuard < iChase && iChase < iDone && iDone < iUpdate
+        && /\}\)\(\)\.catch\(\(\) => finish\(\)\)/.test(loopOne),
+        '追撃を見張りの外で待つと、返らない時にそのカードが「取得中」のまま止まる（まとめる時に一度抜けた・レビュー）')
+    check('DJ-6 共通のループは、ページごとに違う所を口からだけ読む（ページの名前を持たない）',
+        !/checkExtensionAlive|isPerformingManualUpdate|manualRefreshing|getElementById|updateThumbnail\(|updateThumbnailsFromStorage/.test(loopSrc),
+        'getElementById も使わない（カードは器の中から _thumbCardIn で探す。ページ全体だと kick.com で器の外の同じ id を拾う）')
+    // kick.com と同じ形の持ち主（矢印関数の口を持つただのオブジェクト）で、共通のループを実際に動かす。
+    // 確かめること: 1回に1件ずつ・Kick のカードは周期が違う・手動更新の時は期限を送って二重に取らない・
+    //   画像や追撃が固まっても2周期で先へ進む・止めた後は取りに行かない・止めたら固まった待ちを終わらせる
+    {
+        const { initThumbLoopState, installThumbLoop } = await import('../src/services/thumbLoop.js')
+        const nap = (ms) => new Promise((r) => setTimeout(r, ms))
+        const savedDoc = globalThis.document
+        const mkCard = (id, svc) => ({ id, getAttribute: (k) => (k === 'data-service' ? svc : null) })
+        const container = { children: [mkCard('701', null), mkCard('702', null), mkCard('k9', 'kick')], contains: () => true }
+        globalThis.document = { hidden: false,
+            getElementById: (id) => (id === 'liveProgramContainer' ? container : container.children.find((c) => c.id === id) || null) }
+        const CYCLE = 150
+        let open = true
+        let manual = false
+        const calls = []
+        const chased = []
+        let hangUpdate = false        // 1枚の更新が settle しない（画像が固まった）
+        let hangChaseOnce = null      // この id の追撃を1回だけ返さない
+        let hangStartedAt = -1        // 返さない追撃が始まった時の calls の長さ（ループは1件ずつなので、これより後の更新は見張りが切れた後）
+        let releaseChase = null
+        const host = {
+            _isSidebarOpen: () => open,
+            _isBackgroundTab: () => false,
+            _currentThumbCycleMs: () => CYCLE,
+            _thumbIsAlive: () => true,
+            _thumbIsManualUpdating: () => manual,
+            _thumbContainer: () => container,
+            _fetchLiveThumbIfPendingYoung: async (id) => {
+                chased.push(id)
+                if (id === hangChaseOnce) { hangChaseOnce = null; hangStartedAt = calls.length; await new Promise((r) => { releaseChase = r }) }
+            },
+            _thumbUpdateOne: (id, onSettled) => { calls.push(id); if (!hangUpdate) onSettled() },
+        }
+        initThumbLoopState(host)
+        installThumbLoop(host)
+        try {
+            host.startThumbnailLoop()
+            await nap(CYCLE * 2.5)
+            const nicoCount = calls.filter((c) => c !== 'k9').length
+            const kickCount = calls.filter((c) => c === 'k9').length
+            check('DJ-6 （空振り防止）kick.com 形の持ち主でも共通のループが回る', nicoCount >= 2, JSON.stringify(calls))
+            check('DJ-6 🔴 Kick のカードはニコ生より長い周期（60秒）で、この間は取らない', kickCount === 0, JSON.stringify(calls))
+            check('DJ-6 追撃は更新の前に毎回呼ばれる（同じ番組が同じ回数）',
+                chased.filter((c) => c === '701').length === calls.filter((c) => c === '701').length, `追撃 ${chased.join(',')} / 更新 ${calls.join(',')}`)
+
+            // 閉じて期限を過ぎさせ、開いた時と同じ手順（張り直し→期限を送る）。送らなければ張り直しが 0ms でループを起こす
+            open = false
+            await nap(CYCLE * 3)
+            calls.length = 0
+            open = true
+            manual = true
+            host._refreshThumbSchedule()
+            host._deferThumbsForManualUpdate()
+            await nap(60)
+            manual = false
+            check('DJ-6 🔴 手動更新の時は期限を送り、開いた直後にループが取らない（全件の取り直しと二重にしない）', calls.length === 0, JSON.stringify(calls))
+
+            // 画像が固まっても（settle しない）、2周期で見張りが切れて次の周期にまた取る
+            hangUpdate = true
+            calls.length = 0
+            await nap(CYCLE * 5)
+            hangUpdate = false
+            const again701 = calls.filter((c) => c === '701').length
+            check('DJ-6 🔴 画像が固まっても2周期で先へ進み、同じカードをまた取る（「取得中」のまま止まらない）', again701 >= 2, JSON.stringify(calls))
+
+            // 追撃（詳細API）が返らなくても、2周期で先へ進む。前の kick.com は見張りの中で待っていた（まとめた時に一度抜けた）
+            // ⚠️ 時間で区切らないこと。固定の5周期だと、前の検査の固まった画像の見張りが残って 702 の番が遅れた時に落ちた
+            //    （変異検査の実行中に、関係ない壊し方21通りのうち8回落ちた）。「返らない追撃が始まった後に 702 がまた更新された」まで待つ。
+            const waitUntil = async (cond, maxMs) => { const end = Date.now() + maxMs; while (!cond() && Date.now() < end) await nap(10) }
+            calls.length = 0
+            hangStartedAt = -1
+            hangChaseOnce = '702'
+            await waitUntil(() => hangStartedAt >= 0 && calls.slice(hangStartedAt).includes('702'), CYCLE * 20)
+            const after702 = hangStartedAt >= 0 ? calls.slice(hangStartedAt).filter((c) => c === '702').length : 0
+            check('DJ-6 🔴 追撃が返らなくても2周期で先へ進み、そのカードもまた更新される', after702 >= 1,
+                `返さない追撃 ${hangStartedAt >= 0 ? '始まった' : '始まらない'} / 更新 ${JSON.stringify(calls)}`)
+            // 見張りが切れた後に、返らなかった追撃が遅れて返っても、その古い回の更新はしない。
+            // ループの普段の更新と区別するため、閉じてから返す（閉じている間、ループは更新しない。遅れて返った続きは開閉を見ない）。
+            open = false
+            await nap(CYCLE * 2)
+            const before = calls.length
+            if (releaseChase) releaseChase()
+            await nap(20)
+            check('DJ-6 見張りが切れた回の追撃が遅れて返っても、その回の更新はしない', calls.length === before, `${before} → ${calls.length}`)
+            open = true
+
+            // 止めた後は、追撃の続きで画像を取りに行かない
+            calls.length = 0
+            hangChaseOnce = '701'
+            const waitingChase = host._updateOneThumbnailAndWait('701')
+            await nap(10)
+            host.destroyThumbnailLoop()
+            if (releaseChase) releaseChase()
+            await nap(10)
+            await waitingChase
+            check('DJ-6 🔴 止めた後は、追撃の続きで画像を取りに行かない（撤収・無効化の後）', !calls.includes('701'), JSON.stringify(calls))
+
+            // 取得が返らない（固まった）1枚ぶんを待たせたまま止めると、その待ちが終わること
+            // ⚠️ 「待ちの一覧が空になったか」で見ないこと。止める処理は一覧を空にするので、終わらせなくても空になる（変異検査で空振りした）。
+            host.startThumbnailLoop()
+            hangUpdate = true
+            const waiting = host._updateOneThumbnailAndWait('702').then(() => 'done')
+            await nap(20)
+            host.destroyThumbnailLoop()
+            const settled = await Promise.race([waiting, nap(80).then(() => 'still waiting')])
+            check('DJ-6 🔴 止めたら待っている1枚ぶんを終わらせる（固まった取得を抱えたままにしない）', settled === 'done', settled)
+            hangUpdate = false
+
+            // 1枚の更新がその場で例外を投げても、見張りをすぐ終わらせる（2周期ぶんタイマーと記録を抱えない）
+            const realUpdate = host._thumbUpdateOne
+            host._thumbUpdateOne = () => { throw new Error('壊れたデータ（試験）') }
+            host.startThumbnailLoop()
+            const thrown = host._updateOneThumbnailAndWait('701').then(() => 'done')
+            const thrownResult = await Promise.race([thrown, nap(40).then(() => 'still waiting')])
+            check('DJ-6 1枚の更新が例外を投げても、見張りをその場で終わらせる', thrownResult === 'done' && host._pendingGuards.size === 0,
+                `${thrownResult} / 残っている見張り ${host._pendingGuards.size}`)
+            host._thumbUpdateOne = realUpdate
+            host.destroyThumbnailLoop()
+
+            // 同じ名前のメソッドを黙って上書きしない
+            // 同じ名前があれば入れずに知らせる。例外は投げない（読み込みで投げるとサイドバーが丸ごと出なくなる・レビュー）
+            const ownTick = function () {}
+            const collide = { _thumbTick: ownTick }
+            const savedErr = console.error
+            let reported = 0
+            console.error = () => { reported++ }
+            let threw = false
+            try { installThumbLoop(collide) } catch (e) { threw = true } finally { console.error = savedErr }
+            check('DJ-6 共通のループは、持ち主に同じ名前があれば上書きせず知らせる（例外でページを止めない）',
+                !threw && collide._thumbTick === ownTick && reported >= 1 && typeof collide._syncThumbDueAt === 'function',
+                `例外 ${threw} / 残った ${collide._thumbTick === ownTick} / 知らせ ${reported}`)
+            const { thumbLoopMethods } = await import('../src/services/thumbLoop.js')
+            const { UpdateManager: UMcls } = await import('../src/managers/UpdateManager.js')
+            check('DJ-6 🔴 本物の持ち主（ニコ生ページ）には全部のメソッドが入っている（名前がぶつかっていない）',
+                Object.keys(thumbLoopMethods).every((k) => UMcls.prototype[k] === thumbLoopMethods[k]))
+        } finally {
+            host.destroyThumbnailLoop()
+            globalThis.document = savedDoc
+        }
+    }
+    const manualK = fnBody(kpc, 'async function manualRefresh()')
+    check('DJ-6 🔴 kick.com の手動更新は、始める時に1回だけ期限を先へ送る（全件の取り直しと二重に取らない）',
+        /manualRefreshing = true\s*\n\s*try \{\s*\n\s*thumbHost\._deferThumbsForManualUpdate\(\)/.test(manualK),
+        '開いた直後に、ループと全件の取り直しの両方で全部のサムネを2回取っていた（3回目のレビュー）')
+    check('DJ-6 🔴 手動更新の間ずっと期限を送り続けない（取得が遅いとその間サムネが止まる）',
+        (manualK.match(/_deferThumbsForManualUpdate\(\)/g) || []).length === 1
+        // ⚠️ 共通のループはオブジェクトの中のメソッドなので fnBody（列0 の閉じ括弧まで）では切れない。次のメソッドの頭で切る
+        && !/_deferThumbsForManualUpdate|_thumbDueAt\.set/.test(loopSrc.slice(loopSrc.indexOf('_syncThumbDueAt() {'), loopSrc.indexOf('_refreshThumbSchedule() {'))),
+        '4回目のレビュー')
+    {
+        const ts2 = await import('../src/services/thumbSchedule.js')
+        const mk2 = (id) => ({ id, getAttribute: () => null })
+        const due2 = new Map([['old', 5000]])
+        ts2.syncThumbDueTable(due2, [mk2('old'), mk2('new')], { now: 1000, deferNew: true, cycleMsFor: () => 20000 })
+        check('DJ-6 🔴 手動更新中の組み直しは新しいカードだけ先へ置き、前からあるカードの期限は動かさない（部品の動き）',
+            due2.get('old') === 5000 && due2.get('new') === 21000, JSON.stringify([...due2]))
+    }
+    check('DJ-6 🔴 kick.com の手動更新は重ねない（後の分が先に終わって印を下ろし、全件を2回取っていた）',
+        /if \(manualRefreshing\) return\s*\n\s*manualRefreshing = true/.test(manualK))
+    check('DJ-10 🔴 kick.com の手動更新・全件の取り直しは、拡張が無効化された後は何もしない',
+        /^\s*\{?\s*\n?\s*if \(!extensionAlive\(\)\) return/.test(manualK.slice(manualK.indexOf('{') + 1))
+        && /if \(!extensionAlive\(\)\) return/.test(fnBody(kpc, 'function refreshAllThumbsNow()')))
+    check('DJ-5 🔴 差し込み直した時に更新中なら、新しいボタンも更新中の見た目にする',
+        /setupPermNotice\(\)\s*\n\s*if \(isRefreshing\) setReloadButtonLoading\(true\)/.test(fnBody(kpc, 'function insertSidebar()')))
+    // --- ニコ生ページ: 開いた直後に同じサムネを2回取らない（本物の UpdateManager を、開く時と同じ手順で動かす・2026-12-02） ---
+    {
+        const { AppState } = await import('../src/core/AppState.js')
+        const { LoadingManager } = await import('../src/managers/LoadingManager.js')
+        const { UpdateManager } = await import('../src/managers/UpdateManager.js')
+        const nap = (ms) => new Promise((r) => setTimeout(r, ms))
+        const savedDoc = globalThis.document
+        const savedChrome = globalThis.chrome
+        // ループは拡張が生きている時だけ回る（checkExtensionAlive）。生きている形にする
+        globalThis.chrome = { runtime: { id: 'test-extension-id' } }
+        const mkCard = (id) => ({ id, getAttribute: () => null })
+        const container = { children: [mkCard('901'), mkCard('902'), mkCard('903')], contains: () => true }
+        globalThis.document = { hidden: false,
+            getElementById: (id) => (id === 'liveProgramContainer' ? container : container.children.find((c) => c.id === id) || null) }
+        const appState = new AppState()
+        appState.sidebar.isOpen = true
+        // サムネの周期を 200ms に縮めて動かす（updateThumbnailInterval は秒）
+        const um = new UpdateManager(appState, new LoadingManager(appState, 60000), { updateProgramsInterval: 'off', updateThumbnailInterval: 0.2 }, {}, 'loading.gif')
+        const calls = []
+        um.updateThumbnail = (force, onComplete, onlyIds, onSettled) => {
+            calls.push(force ? 'force' : [...(onlyIds || [])].join(','))
+            if (onComplete) onComplete()
+            if (onSettled) onSettled()
+        }
+        um._fetchLiveThumbIfPendingYoung = async () => {}
+        um.updateSidebar = async () => null
+        try {
+            um.startThumbnailLoop()
+            await nap(300)                    // 1周期が過ぎ、ループが各カードを取る
+            const warm = calls.length
+            appState.sidebar.isOpen = false
+            await nap(700)                    // 閉じている間に期限が過ぎる（ループは素通り）
+            calls.length = 0
+            // 開いた時と同じ手順（main.js の handleSidebarOpenStateChange）
+            appState.sidebar.isOpen = true
+            um._refreshThumbSchedule()
+            um._deferThumbsForManualUpdate()
+            await nap(20)                     // 手動更新は rAF の後に始まる
+            await um.performManualUpdate()
+            await nap(60)
+            const loopFetches = calls.filter((c) => c !== 'force')
+            const forced = calls.filter((c) => c === 'force').length
+            check('DJ （空振り防止）ニコ生ページのサムネのループが動いている', warm >= 3, String(warm))
+            check('DJ 🔴 ニコ生ページ: 開いた直後に、ループと手動更新の両方で同じサムネを取らない（手動更新の1回だけ）',
+                loopFetches.length === 0 && forced === 1, JSON.stringify(calls),)
+        } finally {
+            um.destroyThumbnailLoop()
+            um.destroySidebarLoop()
+            globalThis.document = savedDoc
+            globalThis.chrome = savedChrome
+        }
+    }
+    const mnOpen = stripComments(rd('main.js'))
+    check('DJ 🔴 ニコ生ページは開いた時、張り直しの直後に期限を先へ送る（手動更新が始まる前にループが取らない）',
+        /updateManager\._refreshThumbSchedule\(\);\s*\n\s*if \(updateManager\) updateManager\._deferThumbsForManualUpdate\(\);/.test(mnOpen))
+    check('DJ 🔴 ニコ生ページの手動更新は、始める時に期限を先へ送る（更新ボタンの時も2回取らない）',
+        /this\.isPerformingManualUpdate = true;\s*\n\s*let sessionId = null;\s*\n\s*try \{\s*\n\s*this\._deferThumbsForManualUpdate\(\);/.test(um),
+        '⚠️ try の中で送る（外で例外が出ると手動更新中の印が残り、以後ずっと動かない・レビュー）')
+    // --- 5回目のレビューの直しを実際に動かす ---
+    // (a) 作った時にキャッシュよけ付きで読んだ絵は、TTL の間は取り直さない（ループでも手動更新の force でも）
+    {
+        const { installMockDom } = await import('./mock-dom.mjs')
+        const sbR = await import('../src/render/sidebar.js')
+        const { thumbnailTtlMs } = await import('../src/config/constants.js')
+        const dom = installMockDom()
+        const RealImage = globalThis.Image
+        let created = 0
+        globalThis.Image = class {
+            constructor() { this.onload = null; this.onerror = null; this.crossOrigin = null; this._src = '' }
+            get src() { return this._src }
+            set src(v) { this._src = String(v); created++ }
+        }
+        try {
+            const container = dom.getById('liveProgramContainer')
+            const shot = 'https://dlive.nicovideo.jp/live/9/screenshot/9.jpg'
+            const nico = sbR.makeProgramElement({ id: 'lv9', title: 't', providerType: 'user',
+                contentOwner: { id: 'u9', name: 'n', icon: 'https://icon/9.png' },
+                liveScreenshotThumbnailUrls: { middle: shot }, thumbnailUrl: shot,
+                isMemberOnly: false, onAirTime: { beginAt: new Date().toISOString() } }, 'l.gif')
+            const kick = sbR.makeProgramElement({ id: 'k5', service: 'kick', title: 'k', watchUrl: 'https://kick.com/x', providerType: 'user',
+                contentOwner: { id: 'x', name: 'x', icon: '' }, thumbnailUrl: 'https://web.kick.com/api/v1/channels/5/thumbnail.jpeg?height=720',
+                isMemberOnly: false, onAirTime: { beginAt: new Date().toISOString() } }, 'l.gif')
+            container.appendChild(nico)
+            container.appendChild(kick)
+            const nicoImg = nico.querySelector('.program_thumbnail_img')
+            const kickImg = kick.querySelector('.program_thumbnail_img')
+            check('DJ-6 （空振り防止）ニコ生の新しいカードは作った時にキャッシュよけ付きで読む', /cache=/.test(nicoImg.src), nicoImg.src)
+            check('DJ-6 作った時に新しく読んだ印（鍵は更新と同じ形）', nicoImg.dataset.key === 'u|' + shot && Number(nicoImg.dataset.freshAt) > 0,
+                `${nicoImg.dataset.key} / ${nicoImg.dataset.freshAt}`)
+            check('DJ-6 Kick は作る時にキャッシュよけを付けないので印を付けない（直後に新しく取る）', !kickImg.dataset.freshAt, String(kickImg.dataset.freshAt))
+            const infos = [{ id: 'lv9', providerType: 'user', liveScreenshotThumbnailUrls: { middle: shot }, thumbnailUrl: shot }]
+            // ⚠️ 読み込み完了（onSettled）を期限なしで待たないこと。この偽の Image は読み込みを終えないので、取り直す形に壊すと
+            //    検査ごと止まって結果が出なかった（変異検査で「素通り」に見えた）。止まったら 'timeout' で不合格にする。
+            const runUpdate = (opts) => Promise.race([
+                new Promise((resolve) => sbR.updateThumbnailsFromStorage(infos, { ...opts, onlyIds: new Set(['9']), onSettled: () => resolve('settled') })),
+                new Promise((resolve) => setTimeout(() => resolve('timeout'), 300)),
+            ])
+            created = 0
+            const r1 = await runUpdate({ force: true })
+            check('DJ-6 🔴 作ったばかりのカードは、手動更新の force でも取り直さない（開くたびに全カード2回を止める）', created === 0 && r1 === 'settled', `${created} 本 / ${r1}`)
+            const r2 = await runUpdate({})
+            check('DJ-6 🔴 作ったばかりのカードは、ループの更新でも取り直さない', created === 0 && r2 === 'settled', `${created} 本 / ${r2}`)
+            nicoImg.dataset.freshAt = String(Date.now() - thumbnailTtlMs - 1)
+            const p = runUpdate({ force: true })
+            await new Promise((r) => setTimeout(r, 30))
+            check('DJ-6 TTL を過ぎたら取り直す（取りこぼさない）', created >= 1, `${created} 本`)
+            void p
+            nicoImg.dataset.freshAt = String(Date.now())
+            created = 0
+            const infos2 = [{ id: 'lv9', providerType: 'user', liveScreenshotThumbnailUrls: { middle: shot + '?v=2' }, thumbnailUrl: shot }]
+            sbR.updateThumbnailsFromStorage(infos2, { force: true, onlyIds: new Set(['9']) })
+            await new Promise((r) => setTimeout(r, 30))
+            check('DJ-6 新しいURLが来たら（鍵が違えば）作ったばかりでも取る', created >= 1, `${created} 本`)
+        } finally {
+            globalThis.Image = RealImage
+            dom.restore()
+        }
+    }
+    // (b) 共通のループの「初回の一斉配布」は印で持つ（全部消えて表が空になっても、次の新着を1周期遅らせない）
+    {
+        const { initThumbLoopState, installThumbLoop } = await import('../src/services/thumbLoop.js')
+        const savedDoc = globalThis.document
+        const mk = (id) => ({ id, getAttribute: () => null })
+        const container = { children: [mk('1'), mk('2')], contains: () => true }
+        globalThis.document = { hidden: false, getElementById: (id) => (id === 'liveProgramContainer' ? container : null) }
+        const host = { _isSidebarOpen: () => true, _isBackgroundTab: () => false, _currentThumbCycleMs: () => 10000,
+            _thumbIsAlive: () => true, _thumbIsManualUpdating: () => false, _thumbContainer: () => container,
+            _fetchLiveThumbIfPendingYoung: async () => undefined, _thumbUpdateOne: (id, done) => done() }
+        initThumbLoopState(host)
+        installThumbLoop(host)
+        try {
+            host.startThumbnailLoop()
+            const t0 = Date.now()
+            const firstDeferred = [...host._thumbDueAt.values()].every((t) => t >= t0 + 9000)
+            container.children = []          // 放送中0件でカードを全部消した
+            host._syncThumbDueAt()
+            container.children = [mk('3')]    // 新しい番組が始まった
+            host._syncThumbDueAt()
+            const due3 = host._thumbDueAt.get('3')
+            check('DJ-6 （空振り防止）読み込み直後の配布は1周期先', firstDeferred)
+            check('DJ-6 🔴 全部消えた後に始まった番組は、すぐ取る（初回と取り違えて1周期遅らせない）', due3 !== undefined && due3 <= Date.now(), `${due3 - Date.now()} ms 先`)
+        } finally {
+            host.destroyThumbnailLoop()
+            globalThis.document = savedDoc
+        }
+    }
+    // (c) ページに同じ id の要素があっても、器の中のカードを使う（取り違えて0msで回り続けない）
+    {
+        const { initThumbLoopState, installThumbLoop } = await import('../src/services/thumbLoop.js')
+        const savedDoc = globalThis.document
+        const nap = (ms) => new Promise((r) => setTimeout(r, ms))
+        const card = { id: '77', getAttribute: () => null }
+        const container = { children: [card], contains: (el) => el === card }
+        const foreign = { id: '77', getAttribute: () => null }
+        globalThis.document = { hidden: false, getElementById: (id) => (id === 'liveProgramContainer' ? container : (id === '77' ? foreign : null)) }
+        const calls = []
+        let ticks = 0
+        const host = { _isSidebarOpen: () => true, _isBackgroundTab: () => false, _currentThumbCycleMs: () => 200,
+            _thumbIsAlive: () => true, _thumbIsManualUpdating: () => false, _thumbContainer: () => container,
+            _fetchLiveThumbIfPendingYoung: async () => undefined, _thumbUpdateOne: (id, done) => { calls.push(id); done() } }
+        initThumbLoopState(host)
+        installThumbLoop(host)
+        const origTick = host._thumbTick
+        host._thumbTick = function () { ticks++; return origTick.call(this) }
+        try {
+            host._thumbFirstAssignPending = false  // 「途中で増えたカード」としてすぐ取らせる
+            host.startThumbnailLoop()
+            await nap(150)
+            check('DJ-6 🔴 ページに同じ id の要素があっても、器の中のカードを更新する（0ms で回り続けない）',
+                calls.includes('77') && ticks < 20, `更新 ${calls.join(',')} / tick ${ticks} 回`)
+        } finally {
+            host.destroyThumbnailLoop()
+            globalThis.document = savedDoc
+        }
+    }
+    // (d) ニコ生ページの手動更新は、リストの取得が返らなくても60秒（ここでは短縮）で見捨てて先へ進む
+    {
+        const { AppState } = await import('../src/core/AppState.js')
+        const { LoadingManager } = await import('../src/managers/LoadingManager.js')
+        const { UpdateManager } = await import('../src/managers/UpdateManager.js')
+        const savedDoc = globalThis.document
+        const savedChrome = globalThis.chrome
+        globalThis.chrome = { runtime: { id: 'test-extension-id' } }
+        const container = { children: [], contains: () => true }
+        globalThis.document = { hidden: false, getElementById: (id) => (id === 'liveProgramContainer' ? container : null) }
+        const appState = new AppState()
+        appState.sidebar.isOpen = true
+        const um = new UpdateManager(appState, new LoadingManager(appState, 60000), { updateProgramsInterval: 'off' }, {}, 'loading.gif')
+        um._manualListWaitMs = 80
+        um.updateSidebar = () => new Promise(() => {})  // 取得が返らない
+        let forced = 0
+        um.updateThumbnail = (force, onComplete) => { if (force) forced++; if (onComplete) onComplete() }
+        try {
+            const done = um.performManualUpdate().then(() => 'done')
+            const result = await Promise.race([done, new Promise((r) => setTimeout(() => r('stuck'), 600))])
+            check('DJ-11 🔴 ニコ生ページの手動更新も、リストの取得が返らなければ見捨てて先へ進む（印が残らない）',
+                result === 'done' && um.isPerformingManualUpdate === false && forced === 1, `${result} / 印 ${um.isPerformingManualUpdate} / サムネ ${forced}`)
+            // 拡張が無効化された後は何もしない
+            globalThis.chrome = { runtime: {} }
+            forced = 0
+            await um.performManualUpdate()
+            check('DJ-10 🔴 ニコ生ページの手動更新は、拡張が無効化された後は何もしない', forced === 0 && um.isPerformingManualUpdate === false, `${forced}`)
+        } finally {
+            um.destroyThumbnailLoop()
+            um.destroySidebarLoop()
+            globalThis.document = savedDoc
+            globalThis.chrome = savedChrome
+        }
+    }
+    const mnR6 = stripComments(rd('main.js'))
+    check('DJ-10 ニコ生ページは開く時、拡張が無効化されていればループを張り直さない',
+        /async function handleSidebarOpenStateChange\(open\) \{\s*\n\s*if \(open\) \{\s*\n\s*if \(!checkExtensionAlive\(\)\) return;/.test(mnR6))
+    check('DJ-4 ニコ生ページの後始末は自動移動の見張りを stopWatcher で止める（待ちの途中の続きも止まる）',
+        /if \(autoNextManager\) autoNextManager\.stopWatcher\(\);\s*\n\s*appState\.cleanup\(\);/.test(mnR6))
+    // (e) フォローAPIの「取れて0件」を確かめる（形が違う・件数があるのに空は失敗）
+    {
+        const fps = stripComments(rd('services/followPageSource.js'))
+        const sw = stripComments(readFileSync(new URL('../static/sw.js', import.meta.url), 'utf8'))
+        check('DJ-9 🔴 フォローAPI: programs の配列が無い応答は「0件」ではなく失敗（ページ側）',
+            /if \(!data \|\| !Array\.isArray\(data\.programs\)\) \{\s*\n\s*throw /.test(fps))
+        check('DJ-9 🔴 フォローAPI: 件数があるのに1件も無ければ失敗（ページ側）',
+            /if \(all\.length === 0 && Number\.isFinite\(total\) && total > 0\) \{\s*\n\s*throw /.test(fps))
+        check('DJ-9 🔴 フォローAPI: 形が違う・件数があるのに空は失敗（kick.com が使う SW 側も同じ）',
+            /if \(!json \|\| !json\.data \|\| !Array\.isArray\(json\.data\.programs\)\) \{/.test(sw)
+            && /if \(page === 0 && typeof json\.data\.total === 'number' && json\.data\.total > 0\) return \{ ok: false, reason: 'parse' \}/.test(sw),
+            '放送中0件でカードを消すので、0件と読み違えると全部のカードが消える（5回目のレビュー）')
+    }
+    const fetchNicoBody = fnBody(kpc, 'async function fetchNicoPrograms()')
+    check('DJ 7回目 🔴 kick.com はフォローAPIの途中のページの失敗（partial）を失敗として扱う（ニコ生ページと同じ・前回の一覧を土台にする）',
+        fetchNicoBody.indexOf("if (res.partial) return { ok: false, programs: [], reason: 'partial' }") >= 0
+        && fetchNicoBody.indexOf('if (res.partial)') < fetchNicoBody.indexOf('applyLiveStatistics('),
+        '途中までの一覧をそのまま使うと、後ろのページの番組がその周期だけ消えていた')
+    check('DJ 7回目 kick.com はフォローAPIの失敗の理由を捨てない（両方失敗した時にログインの案内を出し分ける）',
+        /return \{ ok: false, programs: \[\], reason: res && res\.reason \}/.test(fetchNicoBody))
+    check('DJ 7回目 kick.com の手動更新は、描いた直後の組み直しに任せて自分で組み直さない（使われていなかった呼び出し）',
+        !/_syncThumbDueAt/.test(fnBody(kpc, 'async function manualRefresh()')))
+    const refreshBody = fnBody(kpc, 'async function refreshPrograms()')
+    check('DJ 6回目 🔴 kick.com: 連携を切った後の古い写しは一覧を取らない（入れ直した後、新しい写しの器へ古い状態で描いていた）',
+        refreshBody.indexOf('if (!isActive) return') >= 0
+        && refreshBody.indexOf('if (!isActive) return') < refreshBody.indexOf('isRefreshing = true'))
+    check('DJ 6回目 kick.com: 連携を切った後の古い写しは並べ直さない',
+        /^\s*if \(!isActive\) return/.test(fnBody(kpc, 'function rerankInPlace()').split('\n')[1] || ''))
+    const chaseNewBody = fnBody(kpc, 'function chaseNewNicoThumbs(ids, stored)')
+    check('DJ 6回目 kick.com: 裏タブでも新着の追撃の後に描く（描かないと表に戻ってから最大20秒アイコンのまま）',
+        chaseNewBody.indexOf('updateThumbnailsFromStorage(') >= 0 && !/document\.hidden/.test(chaseNewBody))
+    check('DJ 6回目 🔴 kick.com: 撤収した時は取得の途中の結果を捨てる（入れ直した後、新しい写しの器へ古い写しが描いていた）',
+        /^function teardown\(\) \{\s*\n\s*refreshGen\+\+/.test(fnBody(kpc, 'function teardown()')))
+    check('DJ-8 kick.com は掴んでいる最中に差し込み直されたら、掴んでいる状態を畳む（幅が固まらない）',
+        /if \(isDraggingLine \|\| dragWidth !== null\) \{\s*\n\s*isDraggingLine = false\s*\n\s*dragWidth = null/.test(fnBody(kpc, 'function startReconciler()')))
+    check('DJ 🔴 kick.com の描く先は描く直前に取り直す（待っている間に差し込み直されても、見えている器に描く）',
+        /if \(gen !== refreshGen\) return\s*\n\s*container = document\.getElementById\('liveProgramContainer'\)\s*\n\s*if \(!container\) return/.test(inner))
+    check('DJ 🔴 kick.com は連携を切った後、設定の変化を当てない',
+        /chrome\.storage\.onChanged\.addListener\(\(changes\) => \{\s*\n\s*if \(!isActive\) return/.test(kpc),
+        '撤収したページで自動移動の監視が始まり、幅の変数を書き戻していた（3回目のレビュー）')
+    // ⚠️ **位置で縛る**（止めた直後・張る前）。どの関数の中にも、タイマーの中の `if (!extensionAlive()) return …` が別にあり、
+    //    語の有無で見ると先頭の確かめを消しても合格した（変異検査で素通り）。
+    check('DJ-10 🔴 拡張が無効化された後は張らない: function startThumbLoop()',
+        /function startThumbLoop\(\) \{\s*\n\s*if \(!extensionAlive\(\)\) return[^\n]*\n\s*thumbHost\.startThumbnailLoop\(\)/.test(kpc),
+        '起動の await の間に無効化されると、後始末の後に張られて誰も止めなかった（3回目のレビュー）')
+    for (const [fn, stopper] of [['function startTimer()', 'stopListTimer'], ['function startReconciler()', 'stopReconciler']]) {
+        check(`DJ-10 🔴 拡張が無効化された後は張らない: ${fn}`,
+            new RegExp(`\\{\\s*\\n\\s*${stopper}\\(\\)\\s*\\n\\s*if \\(!extensionAlive\\(\\)\\) return(?! ${stopper})`).test(fnBody(kpc, fn)),
+            '起動の await の間に無効化されると、後始末の後に張られて誰も止めなかった（3回目のレビュー）')
+    }
+    check('DJ-10 リストの定期取得は無効化を見つけたら自分で止まる', /if \(!extensionAlive\(\)\) return stopListTimer\(\)/.test(fnBody(kpc, 'function startTimer()')))
+    check('DJ-6 🔴 kick.com も一覧を描いた直後にサムネの期限を配り、目覚ましを張り直す（ニコ生ページの _refreshThumbSchedule と同じ）',
+        /thumbHost\._resyncThumbSchedule\(\)/.test(inner)
+        && !/_refreshThumbSchedule/.test(inner),
+        '待たせると新しいカードの最初の定期更新が最大1周期遅れる。止めたループを張り直す _refreshThumbSchedule は使わない（撤収・無効化の後）')
+    check('DJ-6 kick.com の追撃は両ページ共通の受け持ち（createLiveThumbChaser）で、自前の追撃中の印・判定を持たない',
+        /const nicoThumbChaser = createLiveThumbChaser\(fetchProgramDetailViaSw\)/.test(kpc)
+        && !/chasingThumbIds|needsLiveThumbChase\(|chaseLiveThumbIfYoung\(/.test(kpc),
+        '2026-12-04 に newPrograms.js の1つへ移した（ニコ生ページも同じものを使う）')
+    check('DJ-6 kick.com はループを止める時、共通のループの後始末（期限表を捨てる・待ちを終わらせる）を使う',
+        /thumbHost\.destroyThumbnailLoop\(\)/.test(fnBody(kpc, 'function stopThumbTimer()')))
+    const initK = kpc.slice(kpc.indexOf('async function init()'))
+    check('DJ-6 kick.com はサムネのループを起動時に始める（自動更新 OFF でも回す）',
+        /\n {4}startThumbLoop\(\)/.test(initK) && !/startThumbLoop\(\)/.test(fnBody(kpc, 'function startTimer()')))
+
+    // --- DJ-5: 更新ボタン・開いた時はサムネも取り直す ---
+    const manual = fnBody(kpc, 'async function manualRefresh()')
+    check('DJ-5 🔴 更新ボタンと開いた時は手動更新（リスト＋サムネ）',
+        /reload\.addEventListener\('click', \(\) => manualRefresh\(\)\)/.test(kpc)
+        && /function setOpen\(open, \{ save = true, manual = save \} = \{\}\)/.test(kpc)
+        && /if \(manual\) manualRefresh\(\)\s*\n\s*else refreshPrograms\(\)/.test(kpc))
+    check('DJ-5 🔴 起動時・SPA の差し込み直し（insertSidebar）はリストだけ（全サムネの取り直しと位相の後ろ倒しをしない）',
+        /setOpen\(sidebarInserted \? isOpen : shouldOpenSidebarAtStart\(options\), \{ save: false \}\)/.test(fnBody(kpc, 'function insertSidebar()')),
+        '差し込み直しのたびに全サムネを取り直し、定期取得の位相も後ろへずらしていた（2026-12-02 のレビュー）')
+    check('DJ-5 🔴 手動更新はサムネを全件取り直す（ニコ生ページの performManualUpdate と同じ）',
+        /await refreshPrograms\(\)[\s\S]*?refreshAllThumbsNow\(\)/.test(manual)
+        && /updateThumbnailsFromStorage\(infos, \{ force: true \}\)/.test(fnBody(kpc, 'function refreshAllThumbsNow()')))
+    check('DJ-5 🔴 差し込み直しは今の開閉のまま（「自動で開く」の規則は最初の差し込みだけ）',
+        /setOpen\(sidebarInserted \? isOpen : shouldOpenSidebarAtStart\(options\)/.test(fnBody(kpc, 'function insertSidebar()'))
+        && /sidebarInserted = true/.test(fnBody(kpc, 'function insertSidebar()')),
+        '以前は差し込み直すたびに起動時の規則で開閉し、利用者が開いたサイドバーが閉じた（3回目のレビュー）')
+    check('DJ-5 手動更新の後は定期取得の位相を置き直す（撤収・無効化の後は張り直さない）',
+        /\n {4}if \(isActive && extensionAlive\(\)\) startTimer\(\)\r?\n\}/.test(manual))
+
+    // --- DJ-4: 自動移動の監視は今のチャンネルに張り直す ---
+    const recon = fnBody(kpc, 'function startReconciler()')
+    check('DJ-4 🔴 いるチャンネルが変わったら（外へ出た時も）自動移動の監視を張り直す。同じチャンネルの動画・概要では張り直さない',
+        /const nowContext = kickChannelContextOf\(location\.href\)\s*\n\s*if \(autoNextSlug !== null && nowContext !== autoNextSlug\) startKickAutoNext\(\)/.test(recon),
+        '外へ出て戻った時に前の「配信中を見た」が残ると、その間に終わったチャンネルを自分で開き直しただけで連れ出された（3回目のレビュー）')
+    const { kickChannelContextOf } = await import('../src/utils/kickChannel.js')
+    const ctxTable = [['https://kick.com/xqc', 'xqc'], ['https://kick.com/xqc/videos', 'xqc'], ['https://kick.com/XQC/about', 'xqc'],
+        ['https://kick.com/browse', ''], ['https://kick.com/', ''], ['https://kick.com/dashboard/settings', ''], ['https://example.com/xqc', '']]
+    const ctxBad = ctxTable.filter(([u, want]) => kickChannelContextOf(u) !== want)
+    check('DJ-4 「どのチャンネルの中か」: チャンネルページとその動画・概要は同じ・外は空', ctxBad.length === 0,
+        ctxBad.map(([u, w]) => `${u} → ${kickChannelContextOf(u)}（期待 ${w || '空'}）`).join(' / ') || '一致')
+    const startAN = fnBody(kpc, 'function startKickAutoNext()')
+    check('DJ-4 （空振り防止）startKickAutoNext を取り出せている', startAN.length > 200, `${startAN.length} 文字`)
+    check('DJ-4 🔴 張ったチャンネルは OFF でもチャンネル外でも覚える（覚えないと毎周期張り直す）',
+        startAN.indexOf('autoNextSlug = slug') >= 0
+        && startAN.indexOf('autoNextSlug = slug') < startAN.indexOf("options.autoNextProgram !== 'on') return"))
+    check('DJ-4 🔴 見張るのは張った時のチャンネルのページだけ（拡張が無効化されたら聞かない）',
+        /observeKickProgramEnd\(\(\) => \(extensionAlive\(\) && currentKickSlug\(\) === slug \? slug : ''\)/.test(startAN))
+    check('DJ-4 🔴 拡張が無効化された後は監視を張らない（後始末は1回しか走らない）',
+        startAN.indexOf('if (!extensionAlive()) return') > startAN.indexOf("options.autoNextProgram !== 'on') return")
+        && startAN.indexOf('if (!extensionAlive()) return') < startAN.indexOf('autoNextManager.startWatcher('))
+    check('DJ-4 🔴 「飛んできた先」は最初のチャンネルだけ（SPA で離れたら外す）',
+        /arrivedByAutoNext: arrivedByAutoNext && slug === autoNextArrivalSlug/.test(startAN)
+        && /if \(slug !== autoNextArrivalSlug\) autoNextArrivalSlug = ''/.test(startAN)
+        && /const slug = kickChannelContextOf\(location\.href\)/.test(startAN))
+
+    // --- DJ-15: 見続けた加点は今のチャンネルへ ---
+    check('DJ-15 🔴 別のチャンネルに移ったら見続けた加点を付け替える（起動時のチャンネルに付き続けない）',
+        /if \(ownerKey && ownerKey !== lastCountedOwnerKey\) \{[\s\S]{0,120}?stopDwellPoints\(\)[\s\S]{0,120}?startDwellPoints\(ownerKey\)/.test(recon),
+        '🔴 ownerKey が空（同じチャンネルの動画・概要・一覧）で印を空にすると、戻るたびに数え直して加点の上限も戻る')
+    check('DJ-15 連携を切ったら見続けた加点も止める', /stopDwellPoints\(\)/.test(fnBody(kpc, 'function teardown()')))
+    check('DJ-15 🔴 チャンネルページ以外では加点を止め、同じチャンネルに戻ったら続きから',
+        /\} else if \(!ownerKey\) \{[\s\S]{0,300}?pauseDwellPoints\(\)[\s\S]{0,40}?\} else \{[\s\S]{0,120}?resumeDwellPoints\(ownerKey\)/.test(recon),
+        '止めないと、一覧を見ている間も前のチャンネルが加点される')
+    // 一時停止と再開を実際に動かす（偽の時計で手で進める）
+    // 🔴 一時停止をまたいで「次の加点までに見た時間」を持ち越すこと（3回目のレビュー。再開のたびに6分を数え直すと、
+    //    5分おきに同じチャンネルの概要・動画を見に行くだけで1点も付かなかった）。
+    {
+        const wh = await import('../src/services/watchHistory.js')
+        const { watchPointMaxPerVisit, watchPointIntervalMs: I } = await import('../src/config/constants.js')
+        const real = { setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout, now: Date.now, chrome: globalThis.chrome }
+        let clock = 1_800_000_000_000
+        const timers = new Map()
+        let nextId = 1
+        globalThis.setTimeout = (fn, ms) => { const id = nextId++; timers.set(id, { fn, at: clock + (Number(ms) || 0) }); return id }
+        globalThis.clearTimeout = (id) => { timers.delete(id) }
+        Date.now = () => clock
+        globalThis.chrome = undefined // 保存はせず、このタブの表だけ進める
+        // ⚠️ 期限の来た目覚ましを時刻順に1つずつ起こす（起きた目覚ましが次を張るので、毎回探し直す）
+        const advance = (ms) => {
+            const end = clock + ms
+            for (;;) {
+                let next = null
+                for (const [id, t] of timers) if (t.at <= end && (!next || t.at < next[1].at)) next = [id, t]
+                if (!next) break
+                timers.delete(next[0])
+                clock = next[1].at
+                next[1].fn()
+            }
+            clock = end
+        }
+        const settle = () => new Promise((r) => real.setTimeout(r, 0))
+        try {
+            wh.stopDwellPoints()
+            const key = 'kick:dwell-test-' + real.now()
+            const pts = () => wh.getWatchPoints(key)
+            wh.startDwellPoints(key)
+            advance(I); advance(I); await settle(); await settle()
+            const afterTwo = pts()
+            advance(I / 2)
+            wh.pauseDwellPoints()
+            advance(I * 3); await settle()
+            const whilePaused = pts()
+            wh.resumeDwellPoints('kick:someone-else')
+            advance(I); await settle()
+            const otherKey = pts()
+            wh.resumeDwellPoints(key)
+            advance(I / 2); await settle(); await settle()
+            const carried = pts()
+            // 0.8周期ごとに寄り道してすぐ戻る、を5回
+            for (let i = 0; i < 5; i++) { advance(I * 0.8); wh.pauseDwellPoints(); wh.resumeDwellPoints(key) }
+            await settle(); await settle()
+            const afterHops = pts()
+            advance(I * 30); await settle(); await settle()
+            const capped = pts()
+            check('DJ-15 （空振り防止）加点が進む', afterTwo === 2, String(afterTwo))
+            check('DJ-15 🔴 一時停止の間は加点しない', whilePaused === 2, String(whilePaused))
+            check('DJ-15 別の相手では再開しない', otherKey === 2, String(otherKey))
+            check('DJ-15 🔴 再開は続きから（止める前に見た半周期を持ち越し、残り半周期で1点）', carried === 3, String(carried))
+            check('DJ-15 🔴 こまめに寄り道しても、見ていた時間のぶん加点される（0.8周期×5回で4点）', afterHops === 7, String(afterHops))
+            check('DJ-15 🔴 上限は1回の視聴で通算（戻っても上限が戻らない）',
+                capped === watchPointMaxPerVisit, `${capped}（上限 ${watchPointMaxPerVisit}）`)
+            wh.stopDwellPoints()
+        } finally {
+            globalThis.setTimeout = real.setTimeout
+            globalThis.clearTimeout = real.clearTimeout
+            Date.now = real.now
+            globalThis.chrome = real.chrome
+        }
+    }
+
+    // --- DJ-4: 張り直した後に、前の監視の続きが移動を始めない（AutoNextManager を実際に動かす・2026-12-02 のレビュー） ---
+    {
+        const { AutoNextManager } = await import('../src/managers/AutoNextManager.js')
+        const { AppState } = await import('../src/core/AppState.js')
+        const saved = { document: globalThis.document, location: globalThis.location }
+        const card = (href) => ({ getAttribute: () => null, querySelector: (q) => (q === '.program_thumbnail a' ? { href, closest: () => null } : null) })
+        const container = { getAttribute: () => null, children: [card('https://kick.com/aaa'), card('https://kick.com/bbb')] }
+        globalThis.document = { getElementById: (id) => (id === 'liveProgramContainer' ? container : null) }
+        // 終了を見てリストの取り直しを待っている間に between を起こし、待ち明けに移動を始めたかを見る
+        const run = async (between) => {
+            globalThis.location = { href: 'https://kick.com/aaa' }
+            const anm = new AutoNextManager(new AppState())
+            const went = []
+            anm.scheduleNavigation = (href) => { went.push(href) }
+            let fire = null
+            let release = null
+            anm.startWatcher(() => new Promise((r) => { release = r }), (onEnded) => { fire = onEnded; return () => {} })
+            const p = fire(true)
+            between(anm)
+            release()
+            await p
+            return went
+        }
+        try {
+            const base = await run(() => {})
+            check('DJ-4 （空振り防止）何も起きなければ、終了で次の候補へ移動を始める', base.length === 1 && base[0] === 'https://kick.com/bbb', base.join(',') || 'なし')
+            const rearmed = await run((anm) => {
+                globalThis.location = { href: 'https://kick.com/zzz' }
+                anm.startWatcher(() => {}, () => () => {})
+            })
+            check('DJ-4 🔴 待っている間に監視が張り直されたら、前の終了で移動を始めない', rearmed.length === 0, rearmed.join(',') || 'なし')
+            const moved = await run(() => { globalThis.location = { href: 'https://kick.com/zzz' } })
+            check('DJ-4 🔴 待っている間に別のチャンネルへ移ったら（張り直しの前でも）移動を始めない', moved.length === 0, moved.join(',') || 'なし')
+            const stopped = await run((anm) => anm.stopWatcher())
+            check('DJ-4 🔴 待っている間に自動移動を OFF にしたら移動を始めない（ニコ生ページも同じ）', stopped.length === 0, stopped.join(',') || 'なし')
+
+            // 前の監視の後始末が、張り直した後の新しい監視の「選んでいる最中」の印を消さないこと。
+            // 消すと、新しい監視がまだ選んでいる最中にもう一度終了を見た時に、二重に選び始める。
+            globalThis.location = { href: 'https://kick.com/aaa' }
+            const anm = new AutoNextManager(new AppState())
+            anm.scheduleNavigation = () => {}
+            const releases = [] // ⚠️ 全部ほどくこと。1つでも残すと、取り直しの待ちの上限（15秒）まで止まる
+            let fireOld = null
+            anm.startWatcher(() => new Promise((r) => { releases.push(r) }), (onEnded) => { fireOld = onEnded; return () => {} })
+            const pOld = fireOld(true)              // 前の監視が選び始める（取り直しを待つ）
+            let fireNew = null
+            let newCalls = 0
+            anm.startWatcher(() => { newCalls++; return new Promise((r) => { releases.push(r) }) }, (onEnded) => { fireNew = onEnded; return () => {} })
+            const pNew = fireNew(true)              // 新しい監視も選び始める
+            releases[0](); await pOld               // 前の監視の待ちが明けて後始末が走る
+            const pNew2 = fireNew(true)             // 新しい監視がまだ選んでいる最中に、もう一度終了を見た
+            for (const r of releases) r()
+            await pNew; await pNew2
+            check('DJ-4 🔴 前の監視の後始末が、新しい監視の「選んでいる最中」の印を消さない（二重に選ばない）',
+                newCalls === 1, `新しい監視が取り直しを ${newCalls} 回`)
+        } finally {
+            globalThis.document = saved.document
+            globalThis.location = saved.location
+        }
+    }
+
+    // --- DJ-10: 拡張が無効化された時の後始末 ---
+    const stopInv = fnBody(kpc, 'function stopOnInvalidated()')
+    check('DJ-10 🔴 kick.com も無効化の検知で後始末を1回走らせる（ニコ生ページと同じ部品）',
+        /onExtensionInvalidated\(stopOnInvalidated\)/.test(initK) && /return checkExtensionAlive\(\)/.test(fnBody(kpc, 'function extensionAlive()')))
+    check('DJ-10 🔴 後始末は自動移動の監視・サムネ・定期取得・突き合わせ・動くサムネ・加点まで止める',
+        ['stopTimer()', 'stopReconciler()', 'stopKickAutoNext()', 'stopDwellPoints()', 'teardownAnimatedThumbnails()'].every((k) => stopInv.includes(k)),
+        '以前は自動移動の監視が Kick の公開APIを叩き続けていた')
+    check('DJ-10 後始末の登録はループを起こす前', initK.indexOf('onExtensionInvalidated(stopOnInvalidated)') >= 0
+        && initK.indexOf('onExtensionInvalidated(stopOnInvalidated)') < initK.indexOf('startReconciler()'))
+
+    // --- DJ-11: 固まった更新は60秒で見捨てる ---
+    const refresh = fnBody(kpc, 'async function refreshPrograms()')
+    check('DJ-11 🔴 kick.com も60秒で更新を見捨てる（ニコ生ページと同じ定数）',
+        /setTimeout\(\(\) => \{[\s\S]*?isRefreshing = false[\s\S]*?\}, loadingSessionTimeoutMs\)/.test(refresh))
+    check('DJ-11 🔴 見捨てたらこの関数も返る（待っている手動更新を止めたままにしない）',
+        /await Promise\.race\(\[inner, abandoned\]\)/.test(refresh)
+        && /isRefreshing = false\s*\n\s*resolve\(\)/.test(refresh) && /inner\.catch\(/.test(refresh))
+    // ⚠️ 確かめる場所は2つとも位置で縛る（await の直後）。語の有無だと、片方を消しても残りの1つで合格する（変異検査で素通りした）。
+    check('DJ-11 🔴 見捨てた更新は戻ってきても描かない（取得の await の直後・終了確認の await の直後）',
+        /fetchNotifyboxViaSw\(\)\]\)\s*\n\s*if \(gen !== refreshGen\) return/.test(inner)
+        && /isEndedByAutoNext\)\s*\n\s*if \(gen !== refreshGen\) return/.test(inner))
+    check('DJ-11 🔴 見捨てた更新は後の更新のスピナーを消さない',
+        /if \(gen === refreshGen\) \{[\s\S]{0,80}?isRefreshing = false/.test(refresh))
+
+    // --- DJ-12: 詳細の補完 ---
+    const { fillMissingDetails } = await import('../src/services/followPageSource.js')
+    {
+        const asked = []
+        const list = [
+            { id: 'lv1', providerType: 'user', thumbnailUrl: '', contentOwner: { id: '9', name: 'x' } },
+            { id: 'lv2', providerType: 'user', thumbnailUrl: 'https://a/b.jpg', contentOwner: { id: '8', name: '' } },
+            { id: 'lv3', providerType: 'user', thumbnailUrl: 'https://a/c.jpg', contentOwner: { id: '7', name: 'y' } },
+        ]
+        await fillMissingDetails(list, async (id) => {
+            asked.push(id)
+            if (id === '2') return { contentOwner: { id: '8', name: '名前', icon: 'https://i/8.png' } }
+            return undefined
+        })
+        check('DJ-12 穴のある番組だけ聞く（聞き方は差し替えられる）', asked.sort().join(',') === '1,2', asked.join(','))
+        check('DJ-12 聞けた穴は埋まる', list[1].contentOwner.name === '名前' && list[1].contentOwner.icon === 'https://i/8.png')
+    }
+    check('DJ-12 🔴 kick.com も同じ関数で埋める（SW 経由の聞き方）',
+        /await fillMissingDetails\(out, fetchProgramDetailViaSw\)/.test(fnBody(kpc, 'async function fetchNicoPrograms()')))
+
+    // --- DJ-17: 自動移動のモーダルはサイドバーごと覆う ---
+    const { isNudgeCandidate } = await import('../src/services/fixedOverlayNudge.js')
+    const fixedCs = { position: 'fixed' }
+    const bigRect = { width: 1000, height: 800, left: 0 }
+    check('DJ-17 🔴 自動移動のモーダルは押さない（押すとサイドバーの右へずれて、サイドバーが暗くならない）',
+        isNudgeCandidate({ nodeType: 1, id: 'auto_next_modal', closest: () => null }, fixedCs, bigRect, 'niconamasidebar-kick-root') === false
+        && isNudgeCandidate({ nodeType: 1, id: 'other', closest: () => null }, fixedCs, bigRect, 'niconamasidebar-kick-root') === true,
+        '（空振り防止）他の固定要素は押す対象のまま')
+    const kcss = stripCssComments(rd('styles/kickPage.css'))
+    const rootZ = Number((kcss.match(/#niconamasidebar-kick-root\s*\{[^}]*?z-index:\s*(\d+)/) || [])[1])
+    const modalZ = Number((kcss.match(/#auto_next_modal\s*\{[^}]*?z-index:\s*(\d+)/) || [])[1])
+    check('DJ-17 🔴 kick.com ではモーダルがサイドバーより上', rootZ > 0 && modalZ > rootZ, `サイドバー ${rootZ} / モーダル ${modalZ}`)
+    // ニコ生ページの「重ねる」時は、サイドバーと境目ラインが fixed で最前面近くに居る。寄せる時は流れの中なので 10001 で足りる。
+    const mcss = stripCssComments(rd('styles/main.css'))
+    const zOf = (re) => Number((mcss.match(re) || [])[1])
+    const ovSidebarZ = zOf(/html\.nns-overlay body > #sidebar\s*\{[^}]*?z-index:\s*(\d+)/)
+    const ovLineZ = zOf(/html\.nns-overlay body > #sidebar_line\s*\{[^}]*?z-index:\s*(\d+)/)
+    const ovModalZ = zOf(/html\.nns-overlay body > #auto_next_modal\s*\{[^}]*?z-index:\s*(\d+)/)
+    // --- DJ-16: 開閉のアニメの長さは両ページで1つ（利用者決定: ニコ生の 0.5秒） ---
+    const durDefs = [...mcss.matchAll(/--nns-open-duration:\s*([^;]+);/g)].map((m) => m[1].trim())
+    check('DJ-16 🔴 開閉の長さの定義は main.css に1つだけ・0.5秒', durDefs.length === 1 && durDefs[0] === '0.5s', durDefs.join(' / ') || '無い')
+    check('DJ-16 🔴 ニコ生ページの開閉はその値を使う',
+        /\.sidebar_transition\s*\{\s*transition:\s*all var\(--nns-open-duration\);/.test(mcss))
+    const rootRule = (kcss.match(/#niconamasidebar-kick-root\s*\{[^}]*?z-index:[^}]*\}/) || [''])[0]
+    const bodyRule = (kcss.match(/\nbody\s*\{[^}]*\}/) || [''])[0]
+    check('DJ-16 🔴 kick.com のサイドバーとページ本体の寄せも同じ値（片方だけ変えない）',
+        /transition:\s*transform var\(--nns-open-duration\) ease/.test(rootRule)
+        && /margin-left var\(--nns-open-duration\) ease, width var\(--nns-open-duration\) ease/.test(bodyRule),
+        `${rootRule.replace(/\s+/g, ' ').slice(0, 80)} / ${bodyRule.replace(/\s+/g, ' ')}`)
+    check('DJ-16 kick.com の CSS に開閉の長さを直書きしない', !/\.18s|0\.18s|180ms/.test(kcss) && !/--nns-open-duration:/.test(kcss))
+    check('DJ-17 🔴 ニコ生ページの「重ねる」時もモーダルがサイドバーと境目ラインより上',
+        ovSidebarZ > 0 && ovLineZ > 0 && ovModalZ > Math.max(ovSidebarZ, ovLineZ),
+        `サイドバー ${ovSidebarZ} / ライン ${ovLineZ} / モーダル ${ovModalZ}`)
+}
+
+/**
+ * WC: よく見る順の回数が正しく数えられること（2026-12-02・利用者「特に Kick で正確でない気がする」）。
+ *
+ * 見つけた穴（doc/09 項目DK）:
+ *   - kick.com の「チャンネルでないページ」の一覧が2つあり、記録の側に dashboard・settings・leaderboards などが無かった。
+ *     そこから元のチャンネルへ戻ると数え直していた。逆に自動移動の側は、実際はチャンネルの messages・clips などを外していた。
+ *   - 同じタブの中で記録が重なると1点消えた（読む→足す→書く）。
+ *   - 開いた直後に SPA で移ると、移った先を2回数えた。
+ * 一覧の根拠は 2026-12-02 に実際にページを開いて確かめた結果（utils/kickChannel.js）。
+ */
+async function watchCountGroup() {
+    console.log('=== WC よく見る順の回数 ===')
+    const { readFileSync } = await import('fs')
+    const rd = (f) => readFileSync(new URL('../src/' + f, import.meta.url), 'utf8')
+    const { ownerKeyOf, currentOwnerKeyOnKickPage, recordWatch, getWatchPoints } = await import('../src/services/watchHistory.js')
+    const { watchTargetIdOf } = await import('../src/render/sidebar.js')
+    const { mapKickLivestreamToInfo } = await import('../src/services/kickSource.js')
+
+    // --- 記録側（ページの URL）とカード側（API の slug）が同じキーになる。形は実測の値 ---
+    const card = (slug, username) => ownerKeyOf(mapKickLivestreamToInfo({ id: 1, channel: { slug, user: { username } } }))
+    check('WC 🔴 Kick: 下線入りの slug（実測 manny_xers / 表示名 Manny_xers）で記録側とカード側が一致',
+        currentOwnerKeyOnKickPage('https://kick.com/manny_xers') === card('manny_xers', 'Manny_xers')
+        && card('manny_xers', 'Manny_xers') === 'kick:manny_xers', card('manny_xers', 'Manny_xers'))
+    check('WC Kick: URL が大文字でも一致（kick.com/XQC はそのまま開ける・実測）',
+        currentOwnerKeyOnKickPage('https://kick.com/XQC') === card('xqc', 'xQc'))
+    check('WC Kick: API が大文字の slug を返しても一致する（保険）', card('XQC', 'xQc') === 'kick:xqc')
+
+    // --- チャンネルでないページは数えない（実際に開いてサイトのページだったもの） ---
+    for (const p of ['dashboard', 'settings', 'leaderboards', 'events', 'drops', 'transactions', 'wallet', 'login',
+        'browse', 'following', 'search', 'categories', 'subscriptions', 'help', 'community-guidelines', 'privacy-policy',
+        'terms-of-service', 'dmca-policy', 'cookie-policy']) {
+        check(`WC 🔴 サイトのページは数えない: /${p}`, currentOwnerKeyOnKickPage('https://kick.com/' + p) === '',
+            currentOwnerKeyOnKickPage('https://kick.com/' + p))
+    }
+    // messages は、ログインしていない時はチャンネルページだが、ログインしている時が確かめられていないのでサイトのページ扱い（数えない）
+    check('WC messages はサイトのページとして扱う（ログインしている時はメッセージの画面かもしれない・1.21.4 と同じ）',
+        currentOwnerKeyOnKickPage('https://kick.com/messages') === '')
+    // 実際に開くとチャンネルページになる名前（その名前のチャンネルがある）は数える
+    for (const p of ['clips', 'about', 'videos', 'store']) {
+        check(`WC チャンネルページになる名前は数える: /${p}`, currentOwnerKeyOnKickPage('https://kick.com/' + p) === 'kick:' + p)
+    }
+    check('WC チャンネルの中のページ・動画・一覧の下の階層は数えない',
+        ['https://kick.com/xqc/videos', 'https://kick.com/xqc/about', 'https://kick.com/video/abc', 'https://kick.com/category/just-chatting',
+            'https://kick.com/', 'https://example.com/xqc'].every((u) => currentOwnerKeyOnKickPage(u) === ''))
+
+    // --- 判定は1つ（自動移動と記録で食い違わない） ---
+    const urls = ['https://kick.com/xqc', 'https://kick.com/XQC/', 'https://kick.com/dashboard', 'https://kick.com/messages',
+        'https://kick.com/clips', 'https://kick.com/xqc/clips', 'https://kick.com/leaderboards', 'https://kick.com/manny_xers']
+    const disagree = urls.filter((u) => currentOwnerKeyOnKickPage(u) !== watchTargetIdOf(u))
+    check('WC 🔴 自動移動と記録で「チャンネルページか」の判定が同じ', disagree.length === 0, disagree.join(' / ') || '一致')
+    const wh = stripComments(rd('services/watchHistory.js'))
+    const sbSrc = stripComments(rd('render/sidebar.js'))
+    check('WC 🔴 一覧は utils/kickChannel.js の1つだけ（2つ目を書かない）',
+        /kickChannelSlugOf\(/.test(wh) && /kickChannelSlugOf\(/.test(sbSrc)
+        && !/browse\|/.test(wh) && !/'browse'/.test(sbSrc) && !/'browse'/.test(wh),
+        '2つあると片方だけ古くなる（記録の側に dashboard などが無く、戻るたびに数え直していた）')
+
+    // --- 同じタブの中で記録が重なっても1点も消さない（実際に動かす） ---
+    {
+        const saved = globalThis.chrome
+        const store = {}
+        // 本物と同じく、読み書きは非同期で返る（重なりを作るために少し待たせる）
+        const later = (fn) => new Promise((r) => setTimeout(() => r(fn()), 5))
+        globalThis.chrome = {
+            runtime: { id: 'test-extension-id' },
+            storage: {
+                local: {
+                    get: (k) => later(() => (k in store ? { [k]: JSON.parse(JSON.stringify(store[k])) } : {})),
+                    set: (o) => later(() => { for (const [k, v] of Object.entries(o)) store[k] = JSON.parse(JSON.stringify(v)) }),
+                    remove: (k) => later(() => { delete store[k] }),
+                },
+                onChanged: { addListener: () => {} },
+            },
+        }
+        try {
+            await Promise.all([recordWatch('kick:wc-a', 1), recordWatch('kick:wc-a', 1), recordWatch('kick:wc-a', 3)])
+            const saved5 = store.watchCounts && store.watchCounts['kick:wc-a'] && store.watchCounts['kick:wc-a'].points
+            check('WC 🔴 同じタブで3つの記録が重なっても全部入る（1+1+3=5）', saved5 === 5, `保存 ${saved5} / 表 ${getWatchPoints('kick:wc-a')}`)
+            check('WC このタブの表も同じ値', getWatchPoints('kick:wc-a') === 5, String(getWatchPoints('kick:wc-a')))
+        } finally {
+            globalThis.chrome = saved
+        }
+    }
+
+    // --- kick.com: 開いた直後に SPA で移っても二重に数えない ---
+    const kpc = stripComments(rd('kickPage.js'))
+    const initK = kpc.slice(kpc.indexOf('async function init()'))
+    check('WC 🔴 kick.com の起動時の記録は「開いた時のチャンネル」で数える（突き合わせが書き換えた値で数えない）',
+        /const firstOwnerKey = currentOwnerKeyOnKickPage\(\)\s*\n\s*lastCountedOwnerKey = firstOwnerKey/.test(initK)
+        && /await recordWatch\(firstOwnerKey\)/.test(initK) && !/await recordWatch\(lastCountedOwnerKey\)/.test(initK))
+}
+
+/** CSS のコメントを落とす（説明文の中の語で嘘の合格・不合格が出ないように）。 */
+function stripCssComments(text) {
+    return text.replace(/\/\*[\s\S]*?\*\//g, '')
+}
+
+/**
  * DG: Kick の新しいサムネ URL で、ニコ生ページ（と kick.com）の Kick のサムネが更新されなくなった（2026-11-30・利用者報告）。
  *
  * 【症状】ページを読み込み直すと絵が新しくなるが、そのまま見ていると Kick のサムネだけ止まる。
@@ -4045,6 +5289,34 @@ async function kickNewProgramsGroup() {
         check('DF フォローAPIが落ちた周期も notifybox と前回値で描ける',
             m.map((p) => p.id).sort().join(',') === 'lv6,lv7' && m.find((p) => p.id === 'lv6').title === '前回値6', m.map((p) => p.id).join(','))
 
+        // 前回の一覧を土台にした周期（フォローAPIだけ落ちた）。土台の仮のレコードより、別のタブが書いた本物を使う
+        setStored([{ id: 'lv8', title: '別のタブがフォローAPIで取った', _source: 'followApi', viewers: 150 }])
+        m = mergeProgramSources([row(8)], [{ id: 'lv8', title: '前回の一覧の仮', _source: 'notifybox', viewers: 0 }], () => getStoredList())
+        check('DF 🔴 前回の一覧の仮のレコードより、storage の本物（別のタブのフォローAPI）を使う',
+            m.length === 1 && m[0]._source === 'followApi' && m[0].viewers === 150, JSON.stringify(m[0]))
+        seedNewProgramsToStorage(m)
+        const kept8 = getStoredList().find((p) => p.id === 'lv8')
+        check('DF 🔴 その周期の種蒔きが、別のタブの本物を仮のレコード（来場者0）で上書きしない（推定同接が跳ねる）',
+            !!kept8 && kept8._source === 'followApi' && kept8.viewers === 150, JSON.stringify(kept8))
+        // 和集合の後、種を蒔くまでの間（終了確認の詳細APIを待つ）に別のタブが本物を書いた時
+        setStored([{ id: 'lv11', title: '別のタブが後から書いた本物', _source: 'followApi', viewers: 300 }])
+        seedNewProgramsToStorage([{ id: 'lv11', title: '和集合の時の仮', _source: 'notifybox', viewers: 0 }])
+        const kept11 = getStoredList().find((p) => p.id === 'lv11')
+        check('DF 🔴 種を蒔く直前に読み直し、間に別のタブが書いた本物を上書きしない',
+            !!kept11 && kept11._source === 'followApi' && kept11.viewers === 300, JSON.stringify(kept11))
+        setStored([{ id: 'lv12', title: '古い仮', _source: 'notifybox' }])
+        seedNewProgramsToStorage([{ id: 'lv12', title: '新しい仮', _source: 'notifybox' }])
+        const kept12 = getStoredList().find((p) => p.id === 'lv12')
+        check('DF （空振り防止）storage が仮なら、仮どうしは蒔き直す', !!kept12 && kept12.title === '新しい仮', JSON.stringify(kept12))
+        setStored([{ id: 'lv9', title: '古い保存', _source: 'followApi', viewers: 1 }])
+        m = mergeProgramSources([row(9)], [{ id: 'lv9', title: '今取ったフォローAPI', _source: 'followApi', viewers: 99 }], () => getStoredList())
+        check('DF フォローAPIで今取ったレコードは storage で置き換えない（storage より新しい）',
+            m.length === 1 && m[0].viewers === 99, JSON.stringify(m[0]))
+        setStored([])
+        m = mergeProgramSources([row(10)], [{ id: 'lv10', title: '前回の一覧の仮10', _source: 'notifybox' }], () => getStoredList())
+        check('DF （空振り防止）storage に本物が無ければ、前回の一覧の仮のレコードをそのまま使う',
+            m.length === 1 && m[0].title === '前回の一覧の仮10', JSON.stringify(m[0]))
+
         // --- ② 種蒔き ---
         setStored([])
         seedNewProgramsToStorage([follow(1), { ...fresh }])
@@ -4091,6 +5363,66 @@ async function kickNewProgramsGroup() {
             judged.every(([, same]) => same), judged.filter(([, same]) => !same).map(([l]) => l).join(' / '))
         check('DF 判定: storage に無い番組は追撃しない', needsLiveThumbChase(undefined) === false)
 
+        // 追撃の受け持ち（両ページ共通・createLiveThumbChaser）を実際に動かす
+        {
+            const { createLiveThumbChaser } = await import('../src/services/newPrograms.js')
+            setStored([rec(20), rec(21, { onAirTime: { beginAt: old } }), rec(22, { thumbnailUrl: SHOT })])
+            // ⚠️ 問い合わせごとに返せるようにし、待ちには期限を付ける。重ねて聞く形に壊すと2回目の問い合わせが返らず、
+            //    検査ごと止まって結果が出なかった（変異検査で「途中で終わった」）。止まったら 'timeout' で不合格にする。
+            const releases = []
+            const asked = []
+            const chaser = createLiveThumbChaser(async (id) => { asked.push(id); await new Promise((r) => { releases.push(r) }); return detail })
+            let patchedIds = null
+            const p = chaser.chaseNew(['20', '21', '22'], getStoredList(), (ids) => { patchedIds = [...ids] })
+            const during = getStoredList()
+            const neededDuring = chaser.needed('20', during)
+            const oneDuring = await Promise.race([chaser.chaseOne('20', during), new Promise((r) => setTimeout(() => r('timeout'), 300))])
+            check('DF 🔴 描いた直後の追撃は、若くてサムネが空の番組だけ聞く', asked.join(',') === '20', asked.join(','))
+            check('DF 🔴 描いた直後の追撃が走っている番組は、サムネのループが重ねて聞かない',
+                neededDuring === false && oneDuring === false && asked.length === 1, `${neededDuring} / ${oneDuring} / ${asked.length}回`)
+            for (const r of releases) r()
+            await p
+            check('DF 取れた番組を知らせる（その場で描く）・保存にも入る',
+                JSON.stringify(patchedIds) === '["20"]' && getStoredList().find((x) => x.id === 'lv20').thumbnailUrl === SHOT, JSON.stringify(patchedIds))
+            setStored([rec(23)])
+            const chaser2 = createLiveThumbChaser(async () => undefined)
+            let patched2 = false
+            await chaser2.chaseNew(['23'], getStoredList(), () => { patched2 = true })
+            check('DF 取れなかった番組は知らせず、印は外れる（次の周期にまた聞ける）',
+                patched2 === false && chaser2.needed('23', getStoredList()) === true)
+        }
+
+        // --- ⑤ ニコ生ページも、描いた直後の始まったばかりの番組を追撃する（2026-12-04・利用者「ニコ生も取りに行きましょう」） ---
+        {
+            const { buildRenderHarness, wireUpdateManager } = await import('./render-harness.mjs')
+            const { AppState } = await import('../src/core/AppState.js')
+            const { LoadingManager } = await import('../src/managers/LoadingManager.js')
+            const { UpdateManager } = await import('../src/managers/UpdateManager.js')
+            const h = buildRenderHarness({ programsSort: 'newest' })
+            const { um, loadingManager } = wireUpdateManager({ AppState, LoadingManager, UpdateManager }, h)
+            try {
+                const NUM = '930001'
+                const shot = 'https://dlive.nicovideo.jp/live/930001/screenshot/1.jpg'
+                // notifybox にしか居ない、始まったばかりの番組（フォローAPIはまだ拾っていない・ライブサムネも無い）。サムネのループは動かさない
+                h.state.followPrograms = []
+                h.state.notifyRows = [{ id: NUM, title: '始まったばかり', community_name: '配信者', provider_type: 'community',
+                    thumbnail_url: 'https://secure-dcdn.cdn.nimg.jp/nicoaccount/usericon/1/1.jpg' }]
+                h.state.detailThumb = shot
+                const sid = await um.updateSidebar()
+                if (sid) loadingManager.finishSession(sid)
+                const recOf = () => getStoredList().find((x) => x.id === 'lv' + NUM)
+                const deadline = Date.now() + 1500
+                while (Date.now() < deadline && !(recOf() && recOf().thumbnailUrl)) await new Promise((r) => setTimeout(r, 10))
+                check('DF 🔴 ニコ生ページも、描いた直後の始まったばかりの番組をサムネのループを待たずに追撃する（kick.com と同じ）',
+                    h.state.calls.detail >= 1 && !!recOf() && recOf().thumbnailUrl === shot,
+                    `詳細API ${h.state.calls.detail}回 / 保存 ${recOf() && recOf().thumbnailUrl}`)
+            } finally {
+                um.destroyThumbnailLoop()
+                um.destroySidebarLoop()
+                h.restore()
+            }
+        }
+
         // --- ④ 判断は1箇所。両ページが同じ部品を使う ---
         const files = await listSrcFiles()
         const using = (re) => files.filter((f) => re.test(stripComments(readFileSync(f, 'utf8'))))
@@ -4106,8 +5438,18 @@ async function kickNewProgramsGroup() {
         check('DF 🔴 ニコ生ページは共通の和集合を使う',
             /_mergeSources\(notifyList, fetched\) \{\s*return mergeProgramSources\(notifyList, fetched, getProgramInfosFromStorage\);/.test(um))
         check('DF 🔴 ニコ生ページは共通の種蒔きを使う', /_seedNewProgramsToStorage\(programs\) \{\s*seedNewProgramsToStorage\(programs\);/.test(um))
-        check('DF 🔴 ニコ生ページは共通の追撃を使う（聞き方は自分で叩く詳細API）',
-            /_fetchLiveThumbIfPendingYoung\(id\) \{\s*await chaseLiveThumbIfYoung\(id, fetchProgramInfo\);/.test(um))
+        check('DF 🔴 ニコ生ページは共通の追撃の受け持ちを使う（聞き方は自分で叩く詳細API）',
+            /this\._thumbChaser = createLiveThumbChaser\(fetchProgramInfo\);/.test(um)
+            && /_fetchLiveThumbIfPendingYoung\(id\) \{\s*await this\._thumbChaser\.chaseOne\(id, getProgramInfosFromStorage\(\) \|\| \[\]\);/.test(um))
+        check('DF 🔴 ニコ生ページも、描いた直後の新しいニコ生のカードをその場で追撃する（kick.com と同じ・2026-12-04）',
+            /for \(const \[id, el\] of newElements\) if \(el\.getAttribute\('data-service'\) !== 'kick'\) newNicoIds\.push\(id\);/.test(um)
+            && /this\._thumbChaser\.chaseNew\(newNicoIds, getProgramInfosFromStorage\(\) \|\| \[\], \(patched\) => this\._drawChasedThumbs\(patched\)\)/.test(um))
+        {
+            const drawBody = um.slice(um.indexOf('_drawChasedThumbs(patched) {'), um.indexOf('sortProgramsInContainer(container) {'))
+            check('DF ニコ生ページは追撃で取れた絵を裏タブでも描く（表に戻ってから最大20秒アイコンのままにしない）',
+                /updateThumbnailsFromStorage\(programInfos, \{ onlyIds: patched \}\)/.test(drawBody) && !/_isBackgroundTab|document\.hidden/.test(drawBody),
+                `${drawBody.length} 文字`)
+        }
 
         const kick = src('kickPage.js')
         check('DF 🔴 kick.com は和集合を作ってから終わった番組を外す（ニコ生ページと同じ順番）',
@@ -4123,23 +5465,28 @@ async function kickNewProgramsGroup() {
             /if \(!nicoBothFailed\) seedNewProgramsToStorage\(nicoPrograms\)/.test(kick))
         check('DF 🔴 kick.com が保存するのはフォローAPIの結果だけ（前回値を書き戻して差分を 0 にしない）',
             /upsertProgramInfos\(nicoRes\.programs\)/.test(kick) && !/upsertProgramInfos\(nicoPrograms\)/.test(kick))
-        check('DF 🔴 kick.com の追撃は共通の関数・SW 経由の聞き方',
-            /chaseLiveThumbIfYoung\(id, fetchProgramDetailViaSw\)/.test(kick)
+        check('DF 🔴 kick.com の追撃は共通の受け持ち・SW 経由の聞き方',
+            /createLiveThumbChaser\(fetchProgramDetailViaSw\)/.test(kick)
             && /return \(await fetchProgramInfoViaSw\(liveId\)\)\.data/.test(kick))
-        const thumbLoop = (kick.match(/thumbTimer = setInterval\([\s\S]*?\n {4}\}, thumbMs\)/) || [''])[0]
+        // 2026-12-02: サムネは番組ごとの更新になった（doc/09 項目DJ-6）。追撃は1枚ぶんの更新の中で行う。
+        // 2026-12-02: サムネのループは共通の部品へ。kick.com の追撃は持ち主（thumbHost）の口の中にある。
+        const thumbLoop = (kick.match(/const thumbHost = \{[\s\S]*?\n\}/) || [''])[0]
         check('DF （空振り防止）サムネの周期を取り出せている', thumbLoop.length > 200, `${thumbLoop.length} 文字`)
-        check('DF 🔴 kick.com はサムネの周期で追撃する', /chaseNewNicoThumbs\(nicoIds, stored\)/.test(thumbLoop))
+        check('DF 🔴 kick.com はサムネの周期で追撃する', /await nicoThumbChaser\.chaseOne\(id, stored\)/.test(thumbLoop))
         check('DF 🔴 kick.com は新しく立ったカードをその場で追撃する（20秒待たせない）',
             /chaseNewNicoThumbs\(newNicoIds, getProgramInfos\(\) \|\| \[\]\)/.test(kick) && /for \(const \[id, el\] of newElements\)/.test(kick))
         const chaseBody = (kick.match(/function chaseNewNicoThumbs\(ids, stored\) \{[\s\S]*?\n\}/) || [''])[0]
-        check('DF （空振り防止）追撃の関数を取り出せている', chaseBody.length > 200, `${chaseBody.length} 文字`)
+        check('DF kick.com の新着の追撃は共通の受け持ちに任せる', /nicoThumbChaser\.chaseNew\(ids, stored, \(patched\) =>/.test(chaseBody), `${chaseBody.length} 文字`)
+        const np = src('services/newPrograms.js')
+        const chaserBody = np.slice(np.indexOf('export function createLiveThumbChaser(fetchDetail) {'))
+        check('DF （空振り防止）共通の追撃の受け持ちを取り出せている', chaserBody.length > 300, `${chaserBody.length} 文字`)
         check('DF 🔴 追撃は番組ごとに重ねない（全体を1本のフラグで止めない＝新しいカードの追撃が捨てられない）',
-            /chasingThumbIds\.has\(id\)/.test(chaseBody) && /chasingThumbIds\.delete\(id\)/.test(chaseBody)
-            && !/^let chasing\w* = (false|true)/m.test(kick))
+            /if \(chasing\.has\(id\)\) return false/.test(chaserBody) && /chasing\.delete\(id\)/.test(chaserBody)
+            && !/^let chasing\w* = (false|true)/m.test(kick + np))
         check('DF 🔴 追撃の候補は部品の判定（needsLiveThumbChase）で先に絞る（番組ごとに storage を読まない）',
-            /needsLiveThumbChase\(byId\.get\(`lv\$\{id\}`\), now\)/.test(chaseBody))
+            /needsLiveThumbChase\(byId\.get\(`lv\$\{id\}`\), now\)/.test(chaserBody))
         check('DF 追撃は Kick のカードを対象にしない',
-            /getAttribute\('data-service'\) !== 'kick'\) nicoIds\.push/.test(thumbLoop))
+            /card\.getAttribute\('data-service'\) === 'kick'\) return/.test(thumbLoop))
     } finally {
         globalThis.localStorage.setItem('programInfos', saved == null ? '[]' : saved)
     }
@@ -5003,10 +6350,13 @@ async function bothPagesSameSpec() {
 
     // 🔴 消灯は finally に置くこと。途中で throw した時に**スピナーが点きっぱなし**になり、
     //    多重防止のフラグも下りず、そのページでは更新が二度と通らなくなる。
-    const iFinally = kpc.indexOf('} finally {')
-    const iOff = kpc.indexOf('setReloadButtonLoading(false)')
+    // ⚠️ 範囲は refreshPrograms の中だけ。60秒で見捨てる処理（doc/09 項目DJ-11）にも消灯があり、
+    //    ファイル全体の最初の消灯を見ると、finally から消しても合格してしまう。
+    const refreshBody = kpc.slice(kpc.indexOf('async function refreshPrograms()'), kpc.indexOf('async function refreshProgramsInner('))
+    const finBody = refreshBody.slice(Math.max(0, refreshBody.indexOf('} finally {')))
     check('BN kick.com のスピナー消灯は finally の中（例外で点きっぱなしにしない）',
-        iFinally >= 0 && iOff > iFinally, `finally ${iFinally} / 消灯 ${iOff}`)
+        refreshBody.includes('} finally {') && /setReloadButtonLoading\(false\)/.test(finBody),
+        `更新の本体 ${refreshBody.length} 文字`)
     check('BN kick.com は多重実行を防ぐ', /if \(isRefreshing\) return/.test(kpc))
     check('BN 最低表示時間は両ページ共通の定数から取る',
         /minLoadingDurationMs/.test(kpc) && /minLoadingDurationMs/.test(mn),
@@ -5042,7 +6392,8 @@ async function bothPagesSameSpec() {
         /ok: false, programs: \[\]/.test(kpc) && /ok: true, programs:/.test(kpc),
         '両方 [] を返すと「取れなかった」が「居なかった」になる')
     check('BN kick.com は取得できなかったサービスの前回結果を据え置く',
-        /kickRes\.ok \? kickRes\.programs : lastKickPrograms/.test(kpc)
+        // Kick の据え置き・連携OFF の判断は両ページ共通の1関数（doc/09 項目DJ-1。振る舞いは DJ の検査が見る）
+        /kickProgramsForCycle\(kickRes, lastKickPrograms\)/.test(kpc)
         // ⚠️ ニコ生は notifybox との和集合（doc/09 項目DF）。**両方取れなかった周期だけ**据え置く
         //    （ニコ生ページの bothFailed と同じ）。取れた周期は和集合→終了確認を通してから使う。
         && /const nicoBothFailed = !nicoFetched && !Array\.isArray\(notifyList\)/.test(kpc)
@@ -5050,7 +6401,7 @@ async function bothPagesSameSpec() {
     // 🔴 取れなかった周期に空へ落とすと、Kick のカードが全部消えて次の周期で戻る＝点滅する。
     //    2026-08-07 まで**ニコ生ページ側だけ**が空に落としていた（kick.com 側は据え置き）。
     check('BN ニコ生ページも Kick の取得失敗で据え置く（点滅させない）',
-        /kickResult\.programs\s*:\s*\(this\._kickPrograms \|\| \[\]\)/.test(um),
+        /kickProgramsForCycle\(kickResult, this\._kickPrograms\)/.test(um),
         '空に落とすと、一瞬の失敗のたびに Kick のカードが消えて戻る')
     check('BN kick.com は据え置いた値で保存を上書きしない',
         // ⚠️ 保存するのは取れた周期のフォローAPIの結果だけ（和集合は前回値を含む・doc/09 項目DF）。
@@ -5233,11 +6584,13 @@ async function kickSidebarMovesAsOnePiece() {
 
     // --- ドラッグは掴んだポインタを取りこぼさないか ---
     // ウィンドウの外で離すと mouseup が来ない。capture を取れば pointerup は必ず届く。
-    check('BO 幅のドラッグは pointer capture を取る', /setPointerCapture\(/.test(kpc))
+    // 2026-12-02: 掴み方はニコ生ページと共通の部品（ui/lineDrag.js）に移した。kick.com はそれを使う。
+    const lineDragBo = stripComments(readFileSync(new URL('../src/ui/lineDrag.js', import.meta.url), 'utf8'))
+    check('BO 幅のドラッグは pointer capture を取る', /attachLineDrag\(line, \{/.test(kpc) && /setPointerCapture\(/.test(lineDragBo))
     // ⚠️ 単に `lostpointercapture` の語があるかでは駄目。`removeEventListener` の側にも
     //    同じ語が出るので、配線を消しても通ってしまう（実際に一度そうなった）。
     check('BO 掴み終わりを lostpointercapture でも受ける',
-        /addEventListener\('lostpointercapture'/.test(kpc),
+        /addEventListener\('lostpointercapture'/.test(lineDragBo),
         'pointercancel（OSにポインタを取られた）もここに集まる')
     check('BO ドラッグに mousemove / mouseup を使っていない',
         !/addEventListener\('mouse(move|up)'/.test(kpc),
@@ -5331,7 +6684,9 @@ async function autoUpdateOff() {
         /_scheduleSidebarTick\(delayMs\) \{[\s\S]*?autoUpdateIntervalMs\(this\.options\) === null\) return;/.test(um),
         '上流それぞれで弾くと、経路が増えた時に漏れる')
     check('BQ kick.com ページはリスト更新だけ止める（サムネは止めない）',
-        /if \(listMs !== null\) \{/.test(kpc) && /thumbTimer = setInterval/.test(kpc),
+        /if \(listMs !== null\) \{/.test(kpc)
+        && /\n {4}startThumbLoop\(\)/.test(kpc.slice(kpc.indexOf('async function init()')))
+        && !/startThumbLoop\(\)/.test(kpc.slice(kpc.indexOf('function startTimer()'), kpc.indexOf('async function manualRefresh()'))),
         'サムネまで止めるとヘルプの記述（サムネはこの設定と無関係）と食い違う')
 
     // --- 選択肢と保存値の整合 ---
@@ -5962,7 +7317,7 @@ async function sidebarPlacementGroup() {
         /function applySidebarWidth\(px\)[\s\S]{0,400}setProperty\('--nns-sb-w'/.test(ctrl)
         && !/function applySidebarWidth\(px\)[\s\S]{0,400}requestAnimationFrame/.test(ctrl))
     check('CE-2 🔴 ドラッグ中もその場所を通る（ここが本命）',
-        /function onMouseMove\(e\)[\s\S]{0,400}applySidebarWidth\(width\)/.test(ctrl))
+        /onMove: \(dx\) => \{[\s\S]{0,400}applySidebarWidth\(lastWidth\)/.test(ctrl))
     check('CE-2 開閉もその場所を通る',
         /function openSidebar\(\)[\s\S]{0,300}applySidebarWidth\(/.test(ctrl)
         && /function closeSidebar\(\)[\s\S]{0,300}applySidebarWidth\(0\)/.test(ctrl))
@@ -7461,13 +8816,32 @@ async function render() {
     h.state.followFails = false
     h.state.notifyFails = false
 
+    // --- フォローAPIだけ落ちて、notifybox は0件と答えた（2026-12-02 のレビュー・doc/09 項目DF） ---
+    // 🔴 前回の一覧を土台にして、終了を確かめられた番組だけ外す（kick.com と同じ）。notifybox だけで組むと全部消えていた。
+    const savedFollow = h.state.followPrograms
+    const savedRows = h.state.notifyRows
+    h.state.followFails = true
+    h.state.notifyRows = []
+    h.state.endedIds = new Set(['300'])   // 300 だけ本当に終わっている
+    await run()
+    check('🔴 フォローAPIだけ落ちて notifybox が0件の周期も、終わったと確かめられない番組は消さない',
+        ids().join(',') === beforeFail.split(',').filter((x) => x !== '300').join(','), `${ids().join(',')}（前 ${beforeFail}）`)
+    check('フォローAPIだけ落ちた周期でも、終わったと確かめられた番組は外れる', !ids().includes('300'), ids().join(','))
+    h.state.followFails = false
+    h.state.endedIds = new Set()
+    h.state.followPrograms = savedFollow
+    h.state.notifyRows = savedRows
+    await run()
+
     // --- 放送中0件 ---
     h.state.followPrograms = []
     h.state.notifyRows = []
     await run()
-    check('放送中0件: カードは維持される（取得成功なので消さない設計）', ids().join(',') === beforeFail, ids().join(','))
-    check('放送中0件: 件数表示は 0 になる（＝カード数と食い違う。現仕様。doc/09 項目AN）',
-        h.dom.getById('program_count').textContent === '0')
+    // 2026-12-02 利用者決定で変えた（doc/09 項目AN・DJ-9）。以前は残していて、終わった番組へ自動移動した。
+    check('（空振り防止）放送中0件の前提: 直前までカードが並んでいる', beforeFail.split(',').filter(Boolean).length >= 2, beforeFail)
+    check('放送中0件: 取得に成功して0件なら終わった番組のカードは消える', ids().length === 0, ids().join(',') || '（空）')
+    check('放送中0件: 件数表示は 0 でカード数と一致する',
+        h.dom.getById('program_count').textContent === '0' && h.dom.container.children.length === 0)
 
     // --- notifybox だけ生きている（和集合） ---
     h.state.notifyRows = [{
@@ -7786,6 +9160,9 @@ if (real) {
     await kickEndedProgramsGroup()
     await kickNewProgramsGroup()
     await kickThumbNewHostGroup()
+    await kickStyleParityGroup()
+    await pageParityGroup()
+    await watchCountGroup()
     await taintedFrameNotFed()
     await watchPointsResetGroup()
     await elapsedTimeGroup()

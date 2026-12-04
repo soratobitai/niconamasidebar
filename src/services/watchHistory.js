@@ -23,6 +23,7 @@
  */
 
 import { watchHistoryMaxOwners, watchPointIntervalMs, watchPointMaxPerVisit } from '../config/constants.js'
+import { kickChannelSlugOf } from '../utils/kickChannel.js'
 
 /** chrome.storage.local のキー。 */
 const STORE_KEY = 'watchCounts'
@@ -54,7 +55,9 @@ export function ownerKeyOf(info) {
     if (!info) return ''
     const id = info.contentOwner && info.contentOwner.id
     if (!id) return ''
-    return (info.service === 'kick' ? 'kick:' : 'nico:') + String(id)
+    // Kick は小文字に揃える。記録側（currentOwnerKeyOnKickPage）は URL を小文字にしている。
+    // ⚠️ 2026-12-02 の実測では API の slug は64件すべて小文字だった。大文字が来ても食い違わないための保険。
+    return info.service === 'kick' ? 'kick:' + String(id).toLowerCase() : 'nico:' + String(id)
 }
 
 /**
@@ -141,15 +144,28 @@ export function startWatchHistorySync(onChanged) {
     } catch (_e) { /* 拡張が無効化されていれば張れないだけ */ }
 }
 
+// 記録の書き込みの列。🔴 **同じタブの中では1つずつ書く**（2026-12-02）。
+// 書き込みは「読む→足す→書く」なので、2つが重なると両方が同じ値を読み、**1点消える**
+// （例: 開いた直後の記録と、SPA で移った先の記録・見続けた加点が重なった時）。
+// ⚠️ 別のタブとの重なりはここでは防げない（書き込みは数ミリ秒で、加点は6分おきなので実際にはまず重ならない）。
+let writeQueue = Promise.resolve()
+
 /**
- * 点数を加える。
+ * 点数を加える。同じタブの中の書き込みは順番に1つずつ行う（上の writeQueue）。
  *
  * @param {string} key `ownerKeyOf` が作ったキー
  * @param {number} [amount] 加える点数
  * @param {number} [now] 現在時刻(ms)
  * @returns {Promise<boolean>} 加えたか
  */
-export async function recordWatch(key, amount = 1, now = Date.now()) {
+export function recordWatch(key, amount = 1, now = Date.now()) {
+    const run = () => recordWatchNow(key, amount, now)
+    const done = writeQueue.then(run, run)
+    writeQueue = done.catch(() => {})
+    return done
+}
+
+async function recordWatchNow(key, amount, now) {
     if (!key || !(amount > 0)) return false
 
     await loadWatchHistory()
@@ -205,29 +221,70 @@ export async function recordWatch(key, amount = 1, now = Date.now()) {
  *    裏に置いている時間も視聴のうち。放置されたタブと区別は付かないが、
  *    1回の視聴の上限（`watchPointMaxPerVisit`）があるので稼ぎ続けることはない。
  *
- * ⚠️ 呼ぶのは**開いた分を記録した後**。止めるのはページの破棄任せでよい
- *    （タイマーはページと一緒に消える）。同じページで2回呼んでも二重にならない。
+ * ⚠️ 呼ぶのは**開いた分を記録した後**。ニコ生ページは止めるのをページの破棄任せでよい（タイマーはページと一緒に消える）。
+ *    kick.com は SPA なので、チャンネルを移る時・離れる時・連携を切る時に止める／一時停止する／続ける（kickPage.js）。
+ *    同じページで2回呼んでも二重にならない。
  *
  * @param {string} key `ownerKeyOf` が作ったキー
  * @returns {() => void} 止める関数（連携解除など、ページより先に止めたい時用）
  */
 let dwellTimer = null
+// 加点している相手と、今回の視聴で付けた点数。一時停止の間も覚えておく（再開は続きから・上限は通算）。
+let dwellKey = ''
+let dwellGiven = 0
+// 次の加点までに既に見た時間（ms）と、今の区間を数え始めた時刻。
+// 🔴 **一時停止をまたいで持ち越すこと**（2026-12-02 の3回目のレビュー）。再開のたびに6分を数え直すと、
+//    5分おきに同じチャンネルの概要・動画を見に行くだけで、見続けた加点が1点も付かなかった。
+let dwellCarryMs = 0
+let dwellSince = 0
+
 export function startDwellPoints(key) {
     if (!key) return () => {}
     if (dwellTimer !== null) return () => stopDwellPoints()
-    let given = 0
-    dwellTimer = setInterval(() => {
-        if (given >= watchPointMaxPerVisit) return stopDwellPoints()
-        given++
-        recordWatch(key, 1)
-    }, watchPointIntervalMs)
+    dwellKey = key
+    dwellGiven = 0
+    dwellCarryMs = 0
+    armDwell()
     return () => stopDwellPoints()
 }
 
-export function stopDwellPoints() {
+// 次の加点まで（持ち越しを引いた残り）待ち、その後は watchPointIntervalMs ごと。
+function armDwell() {
+    dwellSince = Date.now()
+    const step = () => {
+        dwellCarryMs = 0
+        dwellSince = Date.now()
+        if (dwellGiven >= watchPointMaxPerVisit) return stopDwellPoints()
+        dwellGiven++
+        recordWatch(dwellKey, 1)
+        dwellTimer = setTimeout(step, watchPointIntervalMs)
+    }
+    dwellTimer = setTimeout(step, Math.max(0, watchPointIntervalMs - dwellCarryMs))
+}
+
+/**
+ * 一時停止。kick.com でチャンネルページを離れている間に使う（2026-12-02 のレビュー）。
+ * ⚠️ 相手と付けた点数は覚えたまま。**同じ相手に戻った時に上限が戻らない**ようにするため。
+ */
+export function pauseDwellPoints() {
     if (dwellTimer === null) return
-    clearInterval(dwellTimer)
+    clearTimeout(dwellTimer)
     dwellTimer = null
+    dwellCarryMs += Date.now() - dwellSince // 見ていた分を次へ持ち越す
+}
+
+/** 一時停止した相手に戻った時に続きから加点する。別の相手・上限に達した後・止めた後は何もしない。 */
+export function resumeDwellPoints(key) {
+    if (dwellTimer !== null || !key || key !== dwellKey || dwellGiven >= watchPointMaxPerVisit) return
+    armDwell()
+}
+
+export function stopDwellPoints() {
+    if (dwellTimer !== null) clearTimeout(dwellTimer)
+    dwellTimer = null
+    dwellKey = ''
+    dwellGiven = 0
+    dwellCarryMs = 0
 }
 
 /** 履歴に載っている配信者の数。リセットの確認文で「何人ぶん消えるか」を出すのに使う。 */
@@ -284,22 +341,15 @@ export function currentOwnerKeyOnNicoPage() {
 }
 
 /**
- * いま開いている kick.com のチャンネルの配信者キー。
- * URL の1階層目が slug（`kick.com/<slug>`）。一覧ページ等は空文字を返す。
+ * いま開いている kick.com のチャンネルの配信者キー。チャンネルページでなければ空文字。
+ *
+ * 🔴 **判定は utils/kickChannel.js の1つ**（自動移動と共有・2026-12-02）。ここに一覧を書かないこと。
+ *    以前はここに独自の短い一覧があり、dashboard・settings・leaderboards などをチャンネルとして数えていた。
+ *    kick.com は SPA なので、そこから戻ると元のチャンネルを数え直していた。
  * @param {string} [href]
  * @returns {string}
  */
 export function currentOwnerKeyOnKickPage(href = location.href) {
-    try {
-        const u = new URL(href)
-        if (!/(^|\.)kick\.com$/i.test(u.hostname)) return ''
-        const seg = u.pathname.split('/').filter(Boolean)
-        // 1階層目だけがチャンネル。`/browse` `/categories/...` などは対象外。
-        if (seg.length !== 1) return ''
-        const slug = seg[0].toLowerCase()
-        if (!slug || /^(browse|categories|category|search|following|subscriptions|clips)$/.test(slug)) return ''
-        return 'kick:' + slug
-    } catch (_e) {
-        return ''
-    }
+    const slug = kickChannelSlugOf(href)
+    return slug ? 'kick:' + slug : ''
 }

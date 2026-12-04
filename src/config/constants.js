@@ -76,6 +76,9 @@ export const fallbackUpdateIntervalSec = 120;
 // ⚠️ **CSS と JS の両方で使う。ここが唯一の定義。**片方だけ変えると
 //    ページの寄せ幅とビューポート単位の読み替えが食い違い、右端がはみ出すか隙間が空く。
 export const kickContentGap = 24;
+// ニコ生ページで、ページ本体の幅から引く余白（px）。sidebarControl.setRootWidth が使う。
+// 幅の上限（ui/sidebarWidth.js の clampSidebarWidth）にも渡すので、**ここが唯一の定義**（2026-12-02 のレビュー）。
+export const nicoContentGap = 20;
 export const maxSaveProgramInfos = 200;
 export const updateThumbnailInterval = 20; // 秒（サムネ<img>更新の基準間隔。番組ごと自己連鎖タイマーで更新完了後にこの時間を張る）
 // 新番組のライブサムネ追撃(詳細API)を「放送開始からこの時間内の若い番組」だけに限定するゲート。

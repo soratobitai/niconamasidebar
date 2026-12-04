@@ -1,6 +1,7 @@
 import { elapsedTickMs, thumbnailTtlMs, thumbnailRetryBaseMs, thumbnailRetryMaxMs, thumbnailCrossfadeMs, watchPageBaseUrl, animIngestWaitMaxMs, defaultDwellMinutes, autoUpdateOffValue, fallbackUpdateIntervalSec } from '../config/constants.js'
 import { compareByActivePoint } from '../utils/programOrder.js'
 import { getWatchPoints, ownerKeyOf } from '../services/watchHistory.js'
+import { kickChannelSlugOf } from '../utils/kickChannel.js'
 import { formatElapsed } from '../ui/elapsedTime.js'
 import { estimateConcurrentViewers } from '../utils/momentum.js'
 
@@ -440,6 +441,15 @@ export function makeProgramElement(data, loadingImageURL) {
     const thumbnailImg = document.createElement('img')
     thumbnailImg.className = 'program_thumbnail_img'
     thumbnailImg.src = live_thumbnail_url
+    // 🔴 **作った時にキャッシュよけ付きで読んだライブサムネは、TTL の間は取り直さない**（2026-12-02 のレビュー）。
+    //    ニコ生の user 番組は、作る時点で `?cache=今` 付きの新しい絵を読む。その直後にループ（新着は「今すぐ」）や
+    //    手動更新の全件の取り直し（force）が同じ絵をもう1回取っていた（ページを開くたびに全カード2回）。
+    //    印は「その絵の鍵（computeNext と同じ形）」と「読んだ時刻」。鍵が変われば（新しいURLが来れば）取り直す。
+    // ⚠️ Kick は作る時にキャッシュよけを付けない（ブラウザのキャッシュから出ることがある）ので印を付けない＝直後に新しく取る。
+    if (data.providerType === 'user' && data.liveScreenshotThumbnailUrls && data.liveScreenshotThumbnailUrls.middle) {
+        thumbnailImg.dataset.key = 'u|' + resolveLiveThumbnailBaseUrl(data)
+        thumbnailImg.dataset.freshAt = String(Date.now())
+    }
     thumbnailImg.setAttribute('data-src', thumbnail_url)
     // 繋ぎ画像は `data-src` と**別に**持たせる。Kick はライブサムネと静止サムネが同じURLなので、
     // 兼用だと読めなかった時に繋ぎ先が自分自身になる（doc/09 項目CD-2）。
@@ -669,15 +679,9 @@ function countVisibleByTab(container, active) {
  *    どちらかが `''` なら**移動しない**こと。分からない時に動くと、
  *    一覧ページや VOD を見ているだけで勝手に飛ばされる。
  *
- * ⚠️ Kick は `kick.com/<slug>` がチャンネルページだが、同じ形の予約パスが多数ある。
- *    ここに無いものが増えても「チャンネル扱い」になるだけで、実害は
- *    「移動先の候補に入る」程度（カードのリンクは自前で作っているので混ざらない）。
+ * ⚠️ Kick は `kick.com/<slug>` がチャンネルページだが、同じ形のサイトのページが多数ある。
+ *    🔴 **判定は utils/kickChannel.js の1つ**（よく見る順の記録と共有・2026-12-02）。ここに一覧を書かないこと。
  */
-const KICK_RESERVED_PATHS = new Set([
-    'browse', 'following', 'categories', 'category', 'search', 'subscriptions',
-    'messages', 'dashboard', 'video', 'videos', 'clips', 'about', 'help',
-    'settings', 'transparency', 'community-guidelines', 'privacy-policy', 'terms-of-service',
-])
 
 export function watchTargetIdOf(url) {
     if (!url) return ''
@@ -689,11 +693,9 @@ export function watchTargetIdOf(url) {
         return m ? 'nico:' + m[1] : ''
     }
     if (/(^|\.)kick\.com$/.test(u.hostname)) {
-        const m = u.pathname.match(/^\/([A-Za-z0-9_-]+)\/?$/)
-        if (!m) return '' // /video/... や /slug/clips などはチャンネルページではない
-        const slug = m[1]
-        if (KICK_RESERVED_PATHS.has(slug.toLowerCase())) return ''
-        return 'kick:' + slug.toLowerCase()
+        // /video/... や /slug/clips などはチャンネルページではない（1階層だけ・サイトのページを除く）
+        const slug = kickChannelSlugOf(u)
+        return slug ? 'kick:' + slug : ''
     }
     return ''
 }
@@ -1261,6 +1263,11 @@ export function updateThumbnailsFromStorage(programInfos, options = {}) {
                 syncStaticThumb(img) // 更新対象外の番組は、ここだけが静止サムネを出す経路
                 continue
             }
+
+            // 作った時に新しく読んだ絵は、TTL の間は取り直さない（**force でも**・makeProgramElement の freshAt）。
+            // 鍵が違う（新しいURLが来た）時は取り直す。
+            const freshAt = Number(img.dataset.freshAt || 0)
+            if (freshAt && img.dataset.key === key && (now - freshAt) < thumbnailTtlMs) continue
 
             // TTL: 直近成功から一定時間は更新しない（キー変化時は除く）
             if (!force) {
