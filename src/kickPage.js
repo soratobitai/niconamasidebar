@@ -744,9 +744,9 @@ function chaseNewNicoThumbs(ids, stored) {
         .then((done) => {
             const patched = new Set(done.filter(Boolean))
             if (!patched.size) return
-            // 裏タブでは描かない（描画は requestAnimationFrame で進むので、裏では表に戻るまで溜まり、保存データ一式を抱え続ける）。
-            // 保存データには書いてあるので、表に戻った時に共通のループが描く（新しいカードの期限は「今すぐ」）。
-            if (document.hidden) return
+            // ⚠️ **裏タブでも描くこと**（2026-12-03 のレビュー）。描画は requestAnimationFrame で進むので、裏では表に戻るまで溜まるが、
+            //    溜まるのは「若い番組の追撃が取れた回」だけで、表に戻った最初のフレームで描かれる。裏で描かないと、
+            //    kick.com には表に戻った時に起こす処理が無く、共通のループも裏では1周期（20秒）寝ているので、最大20秒アイコンのまま。
             const stored = getProgramInfos() || []
             updateThumbnailsFromStorage(withKickPrograms(stored), { onlyIds: patched })
         })
@@ -1313,6 +1313,9 @@ function stopOnInvalidated() {
  * 権限を外したのにサイドバーが残り、ページも寄ったままになるので、自分で畳む。
  */
 function teardown() {
+    // 取得の途中なら、その結果を捨てる（世代を進める）。入れ直した後、新しい写しの器へ古い写しが描いていた（2026-12-03 のレビュー）。
+    // 描く前の確かめ（gen !== refreshGen）は await のたびにある。スピナーと印も、世代が違えば触らない。
+    refreshGen++
     stopTimer()
     stopReconciler()
     stopKickAutoNext()

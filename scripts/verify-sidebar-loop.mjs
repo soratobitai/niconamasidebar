@@ -4700,9 +4700,10 @@ async function pageParityGroup() {
     check('DJ-12 kick.com: 連携を切った後の古い写しは並べ直さない',
         /^\s*if \(!isActive\) return/.test(fnBody(kpc, 'function rerankInPlace()').split('\n')[1] || ''))
     const chaseNewBody = fnBody(kpc, 'function chaseNewNicoThumbs(ids, stored)')
-    check('DJ-12 kick.com: 裏タブでは新着の追撃の後に描かない（描画の予約が表に戻るまで溜まる）',
-        chaseNewBody.indexOf('if (document.hidden) return') >= 0
-        && chaseNewBody.indexOf('if (document.hidden) return') < chaseNewBody.indexOf('updateThumbnailsFromStorage('))
+    check('DJ-12 kick.com: 裏タブでも新着の追撃の後に描く（描かないと表に戻ってから最大20秒アイコンのまま）',
+        chaseNewBody.indexOf('updateThumbnailsFromStorage(') >= 0 && !/document\.hidden/.test(chaseNewBody))
+    check('DJ-12 🔴 kick.com: 撤収した時は取得の途中の結果を捨てる（入れ直した後、新しい写しの器へ古い写しが描いていた）',
+        /^function teardown\(\) \{\s*\n\s*refreshGen\+\+/.test(fnBody(kpc, 'function teardown()')))
     check('DJ-8 kick.com は掴んでいる最中に差し込み直されたら、掴んでいる状態を畳む（幅が固まらない）',
         /if \(isDraggingLine \|\| dragWidth !== null\) \{\s*\n\s*isDraggingLine = false\s*\n\s*dragWidth = null/.test(fnBody(kpc, 'function startReconciler()')))
     check('DJ 🔴 kick.com の描く先は描く直前に取り直す（待っている間に差し込み直されても、見えている器に描く）',
@@ -5266,6 +5267,16 @@ async function kickNewProgramsGroup() {
         const kept8 = getStoredList().find((p) => p.id === 'lv8')
         check('DF 🔴 その周期の種蒔きが、別のタブの本物を仮のレコード（来場者0）で上書きしない（推定同接が跳ねる）',
             !!kept8 && kept8._source === 'followApi' && kept8.viewers === 150, JSON.stringify(kept8))
+        // 和集合の後、種を蒔くまでの間（終了確認の詳細APIを待つ）に別のタブが本物を書いた時
+        setStored([{ id: 'lv11', title: '別のタブが後から書いた本物', _source: 'followApi', viewers: 300 }])
+        seedNewProgramsToStorage([{ id: 'lv11', title: '和集合の時の仮', _source: 'notifybox', viewers: 0 }])
+        const kept11 = getStoredList().find((p) => p.id === 'lv11')
+        check('DF 🔴 種を蒔く直前に読み直し、間に別のタブが書いた本物を上書きしない',
+            !!kept11 && kept11._source === 'followApi' && kept11.viewers === 300, JSON.stringify(kept11))
+        setStored([{ id: 'lv12', title: '古い仮', _source: 'notifybox' }])
+        seedNewProgramsToStorage([{ id: 'lv12', title: '新しい仮', _source: 'notifybox' }])
+        const kept12 = getStoredList().find((p) => p.id === 'lv12')
+        check('DF （空振り防止）storage が仮なら、仮どうしは蒔き直す', !!kept12 && kept12.title === '新しい仮', JSON.stringify(kept12))
         setStored([{ id: 'lv9', title: '古い保存', _source: 'followApi', viewers: 1 }])
         m = mergeProgramSources([row(9)], [{ id: 'lv9', title: '今取ったフォローAPI', _source: 'followApi', viewers: 99 }], () => getStoredList())
         check('DF フォローAPIで今取ったレコードは storage で置き換えない（storage より新しい）',

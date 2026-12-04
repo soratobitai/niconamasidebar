@@ -97,7 +97,17 @@ export function mergeProgramSources(notifyList, fetched, getStored) {
  */
 export function seedNewProgramsToStorage(programs) {
     const seeds = programs.filter((p) => p && p._source === 'notifybox')
-    if (seeds.length) upsertProgramInfos(seeds)
+    if (!seeds.length) return
+    // 🔴 **書く直前に storage を読み直し、本物（仮でないレコード）が入っている番組は蒔かない**（2026-12-03 のレビュー）。
+    //    和集合を作ってから蒔くまでの間に、両ページとも終了確認（詳細API）を待つ。その間に**別のタブ**がフォローAPIで
+    //    本物を書くと、仮のレコード（来場者0）で上書きして推定同接が跳ねる。和集合の時の確かめ（mergeProgramSources）だけでは
+    //    この間をすり抜けた。読み直しから書き込みまでは await を挟まないこと。
+    const current = new Map((getProgramInfos() || []).map((x) => [x && x.id, x]))
+    const toSeed = seeds.filter((p) => {
+        const c = current.get(p.id)
+        return !c || c._source === 'notifybox'
+    })
+    if (toSeed.length) upsertProgramInfos(toSeed)
 }
 
 /**
