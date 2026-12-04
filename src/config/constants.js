@@ -147,8 +147,8 @@ export const endedByAutoNextValidMs = 3 * 60 * 1000; // 3分
 //    混ざると、W を大きくするほど「続いている番組」が上に来る（momentum.js を参照）。
 export const defaultDwellMinutes = 17;
 
-// 同時視聴者数の表示（β版・2026-08-12・doc/09 項目CR）。サムネの左上に出す。
-// 🔴 **既定は OFF。** β版なので、更新しただけで既存利用者の見た目が変わらないようにする
+// 同時視聴者数の表示（2026-08-12・doc/09 項目CR。2026-12-04 に β版の印を外した）。サムネの左上に出す。
+// 🔴 **既定は OFF。** 更新しただけで既存利用者の見た目が変わらないようにする（β版の印を外した後も OFF のまま）
 //    （動くサムネと同じ扱い）。印の向きも「出す時に付ける」＝壊れたら出ない側へ倒してある
 //    （`ui/viewerCount.js`）。
 export const defaultShowViewerCount = 'off';

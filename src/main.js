@@ -43,7 +43,7 @@ let defaultOptions = {
     // 🔴 **既定値を直書きしないこと。** constants.js の default* が唯一の定義。
     cardSize: defaultCardSize,                  // 番組カードの大きさ（'small' | 'medium' | 'large'）
     sidebarPlacement: SIDEBAR_PLACEMENT_DEFAULT, // サイドバーの置き方（'push' = 寄せる / 'overlay' = 重ねる）
-    showViewerCount: defaultShowViewerCount,    // 同時視聴者数をサムネ左上に出すか（β版・既定OFF）
+    showViewerCount: defaultShowViewerCount,    // 同時視聴者数をサムネ左上に出すか（既定OFF。2026-12-04 に β を外した）
     showElapsedTime: defaultShowElapsedTime,    // 経過時間をサムネ右下に出すか（既定OFF）
 };
 let options = {};
@@ -679,7 +679,7 @@ const reflectOptions = () => {
     setCardSize(options.cardSize);
     // サイドバーの置き方（寄せる／重ねる）。**印を付けるだけ。**寄せ幅の計算は setRootWidth。
     applySidebarPlacement(options.sidebarPlacement);
-    // 同時視聴者数を出すか（β版）。印を付けるだけで、カードは作り直さない。
+    // 同時視聴者数を出すか。印を付けるだけで、カードは作り直さない。
     applyShowViewerCount(options.showViewerCount);
     // 経過時間を出すか。同上。
     applyShowElapsedTime(options.showElapsedTime);

@@ -50,7 +50,7 @@ storage へ書き戻す**（`pickOptionKeys` で `optionKeys` のキーだけ）
 | **番組表示方法** | `kickDisplayMode` | `mixed`(統合表示)/`tabs`(タブで分ける) | `kickDisplayMode` | `'mixed'` | sidebar.js（**Kick 有効時のみ表示**） | onChanged→`syncServiceTabs`（再描画せず CSS で出し分け） |
 | 選択中のタブ | `kickActiveTab` | `mixed`(統合)/`nicolive`/`kick` | `kickActiveTab` | `'nicolive'` | サイドバー上部のタブ（`tabs` の時だけ表示） | クリックで保存。一覧は `SERVICE_TABS`（sidebar.js）が唯一の定義 |
 | **カードの大きさ** | `cardSize` | `small`/`medium`/`large` | `cardSize` | `'medium'` | sidebar.js（番組カードの設定の中） | onChanged→`setCardSize`＋`setProgramContainerWidth`（取得はしない） |
-| **同時視聴者数（β版）** | `showViewerCount` | `on`/`off` | `showViewerCount` | `'off'` | sidebar.js（番組カードの設定の中） | onChanged→`applyShowViewerCount`（`<html>` の印を付け外し） |
+| **同時視聴者数** | `showViewerCount` | `on`/`off` | `showViewerCount` | `'off'` | sidebar.js（番組カードの設定の中） | onChanged→`applyShowViewerCount`（`<html>` の印を付け外し） |
 | **経過時間** | `showElapsedTime` | `on`/`off` | `showElapsedTime` | `'off'` | sidebar.js（番組カードの設定の中） | onChanged→`applyShowElapsedTime` ＋ `startElapsedTicker` |
 | **サイドバーの置き方** | `sidebarPlacement` | `push`(画面分割)/`overlay`(重ねる) | `sidebarPlacement` | `'push'` | sidebar.js | onChanged→`ui/placement.js`（判定と幅の書き込みは1箇所） |
 
@@ -173,7 +173,7 @@ storage へ書き戻す**（`pickOptionKeys` で `optionKeys` のキーだけ）
 ## 10. 設定パネル（サイドバー内・番組リストと入替）
 - `#setting_options`（歯車）click → `.sidebar_body` に `.show-settings` をトグル → **番組リスト(`#liveProgramContainer`)と設定(`#optionContainer`)を入れ替え表示**（ポップアップ廃止）。設定内の×ボタン（`#settings_close`）または Esc で番組リストへ戻る。
 - 設定は `.sidebar_body` 内に配置（body直下へは移動しない＝`insertSidebar` の appendChild 廃止）。
-- UI: 「設定」ヘッダー＋×、各項目は**セグメント型（`.opt-segment`：ラジオを隠しラベルをボタン化、選択は `--sb-accent`）**、テーマはトグルスイッチ。ヘルプ「?」・β版バッジは維持。
+- UI: 「設定」ヘッダー＋×、各項目は**セグメント型（`.opt-segment`：ラジオを隠しラベルをボタン化、選択は `--sb-accent`）**、テーマはトグルスイッチ。ヘルプ「?」は維持（β版バッジは 2026-12-04 に全部外した）。
 - フォーム同期・保存: `setupOptionsHandler`（ラジオは非表示だが機能は同じ）。
 - 対応設定: フォーム内の6項目（表示順序/自動更新/オートオープン/自動移動/動くサムネ/テーマ）。`sidebarWidth`/`isOpenSidebar` はフォーム外。データ取得方式トグル（旧・実験：API/ページ取得/自動）は撤去済み（詳細取得はフロントAPIに一本化＝§14）。
 
@@ -219,7 +219,7 @@ storage へ書き戻す**（`pickOptionKeys` で `optionKeys` のキーだけ）
 - ✅ **二重取得は解消済み（給餌方式）**: 最新サムネは①のみが取得し②へ給餌、**その画像を静止サムネにも出す**ので、②ONでもライブサムネの取得は1周期1回。②は自前でネットに出ない。①の `crossOrigin` が失敗する環境では①が**平文で表示だけ確保**し（表示は無傷）②へは渡さない（アニメのみ休止）＝コア表示は無リスク。
 - 🔎 **一本化の記録（2026-07-13・実装済み）**: 検討時は A案（①を常時crossOrigin化＝全ユーザーにCORSリスク・非推奨）/ B案（②が唯一fetchで表示も駆動＝①のTTL/バックオフ再実装が必要）/ C案（キャッシュトークン共有＝crossOriginと平文でキャッシュキーが別のため無効）を比較。実測(`showAnimThumbStats`)で **crossOrigin取得の失敗率0%**（72回中0）を確認しリスク小と判断。最終的に**「①を取得役のまま残し、②ON時だけ①がcrossOriginで読んで②へ給餌／CORS失敗は平文フォールバック」**を採用（①の枯れたTTL/バックオフ/フル更新を再実装せず活かせるA/B折衷）。※ニコ生サムネの実更新は時間帯変動で最速20秒のため**取得間隔は延ばさない**（重複DLは想定内）→ [[nicolive-thumbnail-update-cadence]]。計測の見方は§13。
 - 制約: フレーム蓄積はニコ生のスクショ更新間隔（数十秒）に依存＝“ゆっくりした紙芝居”（N=5満タンには数分）。追加権限/Service Workerは不要。
-- 採用済み（**β版・既定OFF**。不具合や重さを感じたら設定でOFFにできる）。
+- 採用済み（**既定OFF**。不具合や重さを感じたら設定でOFFにできる。β版の印は 2026-11-30 に外した）。
 - ⚠️ **他拡張との共存**: 姉妹拡張「別窓くん」はサムネホバーで別窓ボタン(`.nicolive_link_button_wrap`, `z-index:2`)を出す。
   オーバーレイの `z-index` を **1**（ボタンより下）にして覆い隠さないようにしている（main.css）。オーバーレイを作り直す際も、
   必ず「ベースサムネの上・ホバーボタンの下」を維持すること。
