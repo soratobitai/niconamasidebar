@@ -1,5 +1,4 @@
 import { saveOptions as saveOptionsToStorage } from '../services/storage.js';
-import { clearWatchHistory, watchHistorySize } from '../services/watchHistory.js';
 
 /**
  * オプション設定の反映とイベントハンドリング
@@ -122,68 +121,29 @@ export function setupOptionsHandler(options, sortPrograms, onKickGranted) {
 
     syncRecommendOnlySections();
     setupKickLink(onKickGranted);
-    setupWatchPointsReset();
+    setupWatchHistoryLink();
 }
 
 /**
- * 「よく見る順の履歴」のリセット（doc/09 項目CW）。
+ * 「履歴を見る」＝視聴履歴の一覧（history.html）を新しいタブで開く（doc/09 項目DN）。
+ * 以前はここが「履歴をリセット」（全部消す・2段階・項目CW）だった。全部リセットは一覧の画面へ移した（利用者判断・2026-12-20）。
  *
- * 🔴 **2段階にすること。** 取り消せない操作で、押し間違いの救済が無い。
- *    1回目は文言を確認へ変えるだけ。何もせず放っておくと戻る。
- *
- * 🔴 **消した後の並べ替えをここから呼ばないこと。** `clearWatchHistory` が storage を消すと
- *    `storage.onChanged` が**自分のタブでも**起き、`startWatchHistorySync` が受けて
- *    メモリを空にし、並べ替え直しまでやる（別タブと同じ道）。ここで別に呼ぶと2回走るうえ、
- *    「同じことをする道が2本」になって片方だけ直す事故が起きる。
- *
+ * 開くのは SW（watchHistory:open）。コンテンツスクリプトからは拡張のページを開けない（Kick 連携の導線と同じ）。
+ * ⚠️ 拡張が無効化・更新された後もコンテンツスクリプトは動き続ける。その状態の sendMessage は例外になるので握り潰す。
  * ⚠️ **設定ではなく操作。** `optionKeys` にも `saveOptions` にも関わらない。
  */
-const RESET_CONFIRM_MS = 6000;
-function setupWatchPointsReset() {
-    const btn = document.getElementById('reset_watch_points');
+function setupWatchHistoryLink() {
+    const btn = document.getElementById('open_watch_history');
     if (!btn) return;
-
-    // 状態は**ボタン自身の文言**で出す（小さく目立たなく置くため、別枠を持たない）。
-    const IDLE = '履歴をリセット';
-    let armed = false;
-    let revertTimer = null;
-    const setLabel = (text, isArmed) => {
-        btn.textContent = text;
-        // 確認中だけ目立たせる。小さく置いている以上、押し間違いにその場で気付ける手がかりが要る。
-        if (btn.classList) btn.classList.toggle('is-armed', !!isArmed);
-    };
-    const disarm = () => {
-        armed = false;
-        if (revertTimer) { clearTimeout(revertTimer); revertTimer = null; }
-        setLabel(IDLE, false);
-    };
-    const revertLater = () => {
-        if (revertTimer) clearTimeout(revertTimer);
-        revertTimer = setTimeout(disarm, RESET_CONFIRM_MS);
-    };
-
-    btn.addEventListener('click', async () => {
-        if (!armed) {
-            // 何人ぶん消えるかを出す。0件なら押す意味が無いので、そう伝えて終わる。
-            const n = watchHistorySize();
-            if (n === 0) {
-                setLabel('履歴はまだありません', false);
-                revertLater();
-                return;
-            }
-            armed = true;
-            setLabel(`本当に消す（${n}人ぶん）`, true);
-            revertLater();
-            return;
-        }
-        armed = false;
+    btn.addEventListener('click', () => {
         try {
-            await clearWatchHistory();
-            setLabel('消しました', false);
-        } catch (_e) {
-            setLabel('消せませんでした', false);
+            chrome.runtime.sendMessage({ type: 'watchHistory:open' }, () => {
+                // lastError を読まないと「応答が無い」警告がコンソールに出る。
+                void chrome.runtime.lastError;
+            });
+        } catch (e) {
+            // 拡張が無効化されている。ページを再読み込みしない限り復帰しない。
         }
-        revertLater();
     });
 }
 

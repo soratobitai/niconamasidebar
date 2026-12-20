@@ -112,9 +112,9 @@
 - **タイマーを SW に置かない。**定期取得は各コンテンツスクリプトの更新サイクルから叩く。
   置くと `alarms` 権限が要るうえ、MV3 の SW スリープを相手にすることになる
 
-🔴 **ビルドは2回走る。** 出力形式が iife で、Rollup は iife/umd で複数エントリを出せない。
-`vite.config.js`（main）と `vite.kickpage.config.js`（kickpage）を順に実行する。
-後者は `emptyOutDir: false` が必須（true だと1本目の成果物を消す）。
+🔴 **ビルドは3回走る。** 出力形式が iife で、Rollup は iife/umd で複数エントリを出せない。
+`vite.config.js`（main）・`vite.kickpage.config.js`（kickpage）・`vite.history.config.js`（視聴履歴の一覧の画面・2026-12-20）を順に実行する。
+2本目以降は `emptyOutDir: false` が必須（true だと前の成果物を消す）。
 
 🔴 **`static/` はバンドルされない。** `sw.js` / `options.html` / `options.js` / `options.css` は
 `icons/` `images/` と同じく dist へそのままコピーされる。`import` が書けないので、
@@ -164,7 +164,9 @@
 | `services/endedPrograms.js` | **終了した番組を外す判断（両ページ共通）。**notifybox に居ない番組だけ詳細APIに聞き、`ended`／404 と確認できた番組を落とす（doc/09 項目BF-2・DE）。詳細APIの聞き方だけを受け取る | `EndedProgramFilter` |
 | `ui/permNotice.js` | kick.com のサイドバーの「アップデートで新しい許可が必要になりました」の判断・読み書き（doc/09 項目DE） | `shouldShowPermNotice`, `readMissingPermissions`, `readPermNoticeDismissed`, `savePermNoticeDismissed`, `PERM_NOTICE_KEY` |
 | `services/kickSource.js` | Kick の取得（SW へ依頼）と programInfo への写像、同接の平滑化。**`viewer_count` は同接なので `viewers` に入れない**（`concurrentViewers`）。`start_time` は UTC なので `+'Z'` を付けてパースする | `fetchKickPrograms`, `mapKickLivestreamToInfo`, `parseKickTimeToIso`（デバッグ用に `window.__testKickFetch` を配線） |
-| `static/sw.js` 📦 | Service Worker。**バンドルされない。**cookie 読み出し・Kick API とニコ生APIの中継・kick.com への動的登録／解除・権限変化の全タブ通知 | （`chrome.runtime.onMessage` で `kick:fetch` / `nico:followed` / `nico:statistics` / `nico:notifybox` / `nico:programInfo` / `kick:status` / `kick:extraPermissions` / `kick:openOptions`。一覧は doc/05 の 6-3） |
+| `static/sw.js` 📦 | Service Worker。**バンドルされない。**cookie 読み出し・Kick API とニコ生APIの中継・kick.com への動的登録／解除・権限変化の全タブ通知 | （`chrome.runtime.onMessage` で `kick:fetch` / `nico:followed` / `nico:statistics` / `nico:notifybox` / `nico:programInfo` / `kick:status` / `kick:extraPermissions` / `kick:openOptions` / `watchHistory:open`。一覧は doc/05 の 6-3） |
+| `src/historyPageMain.js`・`ui/historyPage.js` | **エントリ③。視聴履歴の一覧の画面**（拡張のページ history.html・doc/09 項目DN）。配信者ごとに点数を見せ・直し・消す。読み書きは `services/watchHistory.js` | `createHistoryPage`, `HISTORY_SORTS` |
+| `static/history.html`・`static/history.css` 📦 | 視聴履歴の一覧の画面の枠と見た目（バンドルしない） | — |
 | `static/options.js` 📦 | 拡張のオプションページ。**バンドルされない。**Kick 連携の ON/OFF（`chrome.permissions.request/remove`）・後から足した許可の「追加の許可」（doc/09 項目DE）・接続テスト | — |
 | `config/constants.js` | エンドポイントURL・各種間隔/上限などの定数 | `notifyboxAPI`, `liveInfoAPI`（サムネ補完専用）, `watchPageBaseUrl`, `sidebarMinWidth`, `maxSaveProgramInfos`, `updateThumbnailInterval`, `thumbnail*`, `animatedThumbnail*`, `loadingSessionTimeoutMs` |
 | `core/AppState.js` | 全グローバル状態の集約と一括クリーンアップ | `class AppState` |

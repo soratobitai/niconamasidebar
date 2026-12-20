@@ -7,7 +7,7 @@ import { buildSidebarShell, setAnimThumbnailFeed, startElapsedTicker, setupServi
 import { createRankingTab } from './ui/rankingTab.js'
 import { fetchRankingViaPage } from './services/rankingSource.js'
 import { consumeAutoNextHopMark } from './services/status.js'
-import { loadWatchHistory, recordWatch, currentOwnerKeyOnNicoPage, startWatchHistorySync, isPageReload, startDwellPoints } from './services/watchHistory.js'
+import { loadWatchHistory, recordWatch, currentOwnerOnNicoPage, noteOwner, startWatchHistorySync, isPageReload, startDwellPoints } from './services/watchHistory.js'
 import { createSidebarControl } from './ui/sidebarControl.js'
 import { applySidebarPlacement, SIDEBAR_PLACEMENT_DEFAULT } from './ui/placement.js'
 import { applyShowViewerCount } from './ui/viewerCount.js'
@@ -132,11 +132,14 @@ const setup = async () => {
     //    印は chrome.storage 側（kick.com とのやり取り用）。status.js が使う sessionStorage の
     //    印とは別物なので、ここで消費しても終了判定には影響しない。
     // ⚠️ リロードでは数えない（同じ視聴を2回にしない）。**遷移とは区別できる。**
+    const owner = currentOwnerOnNicoPage()
     if (!isPageReload() && !(await consumeAutoNextHopMark(watchTargetIdOf(location.href)))) {
-        await recordWatch(currentOwnerKeyOnNicoPage())
+        await recordWatch(owner.key)
     }
+    // 視聴履歴の一覧で出す名前とアイコン（doc/09 項目DN）。数えなかった時（リロード・自動移動）も、履歴にあれば覚える。
+    noteOwner(owner.key, owner)
     // 見続けている間の加点（上限あり・裏タブでも加点する＝利用者判断・watchHistory.js）。
-    startDwellPoints(currentOwnerKeyOnNicoPage())
+    startDwellPoints(owner.key)
     // テーマ（ダーク/ライト）を先に適用してからサイドバー挿入（初回のちらつき回避）
     applyTheme(options.sidebarTheme);
 

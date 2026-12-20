@@ -313,6 +313,10 @@ export const animatedThumbnailPlayIntervalMs = 700;      // ホバー時の1コ�
 // 静止番組の古フレームは現在と同一なので、長めに設定して復元を効かせる（30分）。
 export const animatedThumbnailPersistTtlMs = 1800000;    // これより古い保存フレームは復元せず削除（30分）
 export const animatedThumbnailPersistMaxEntries = 300;   // 保存する番組レコード数の上限（古い順に掃除）
+// 配信者の過去の配信（視聴履歴の一覧で名前とアイコンを取る・ログイン不要・doc/09 項目DN）。services/ownerLookup.js
+export const userBroadcastHistoryAPI = 'https://live.nicovideo.jp/front/api/v2/user-broadcast-history';
+export const ownerLookupDelayMs = 400;                    // 問い合わせの間隔（1人ずつ・ニコ生に負担をかけない）
+export const ownerLookupRetryMs = 30 * 24 * 60 * 60 * 1000; // 取れなかった配信者（配信が1件も無い）を次に問い合わせるまで（30日）
 export const animatedThumbnailPersistCleanupIntervalMs = 300000; // 保存フレームの掃除の間隔（5分）。ランキングは番組が入れ替わり続けるので、開いた時だけでは上限を超えて増える（doc/09 項目DM）
 
 // 定期更新で順位が入れ替わった時、カードをスライドさせる時間（ミリ秒）。

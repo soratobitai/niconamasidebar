@@ -56,7 +56,7 @@ Kick でフォロー中の配信をサイドバーに表示します。kick.com 
 
 ニコ生と Kick の番組を、1つのリストにまとめるか、タブで切り替えるか。
 
-## 履歴をリセット
+## 履歴を見る
 
 **新着順**: 放送開始が新しい順。
 **人気順**: 同時視聴者数の多い順。
@@ -72,18 +72,17 @@ Kick でフォロー中の配信をサイドバーに表示します。kick.com 
 <input type="radio" id="programsSort2" name="programsSort" value="active"><label for="programsSort2">人気順</label>
 <input type="radio" id="programsSort3" name="programsSort" value="recommend"><label for="programsSort3">よく見る順</label>
 </div>
-<!-- よく見る順の履歴をリセットする（doc/09 項目CW）。
+<!-- よく見る順の視聴履歴の一覧を開く（doc/09 項目DN・2026-12-20 利用者「配信者ごとにリセット・別の画面でリスト・数値を見る・編集」）。
+以前はここに「履歴をリセット」（全部消す・2段階・項目CW）があった。全部リセットは一覧の画面へ移した（利用者判断）。
 ⚠️ ここはテンプレートリテラルの中。バックティックを書かないこと。
 🔴 **設定ではなく「操作」。** optionKeys に足さないこと（保存するものが無い）。
 🔴 **type="button" にすること。** 既定の submit だとフォームが送信され、
 設定パネルが閉じる／ページが再読み込みされる。
-⚠️ 取り消せないので**2段階**（1回目は文言が確認へ変わるだけ）。
-状態は**ボタン自身の文言**で出す（小さく目立たなく置くため、別枠を持たない）。
-⚠️ 出すのは「よく見る順」を選んでいる時だけ（opt-recommend-only）。 -->
+⚠️ 出すのは「よく見る順」を選んでいる時だけ（opt-recommend-only・履歴は他の並びに効かない）。 -->
 <div class="opt-recommend-only" hidden>
-<span class="help-wrap"><span class="help-icon" aria-label="ヘルプ" tabindex="0">?</span><span class="help-tooltip" role="tooltip">よく見る順で使う視聴履歴を全部消します。**元に戻せません。**
+<span class="help-wrap"><span class="help-icon" aria-label="ヘルプ" tabindex="0">?</span><span class="help-tooltip" role="tooltip">よく見る順で使う視聴履歴を、配信者ごとに見たり、点数を直したり、消したりできます（別のタブで開きます）。
 
-どの配信者をどれだけ見たかを端末の中に保存しているだけで、どこにも送信していません。
+どの配信者をどれだけ見たかは端末の中にだけ保存していて、どこにも送信していません。一覧を開くと、名前とアイコンを出すために配信者の ID だけをニコ生に問い合わせます。
 
 ---
 
