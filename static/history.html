@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="ja">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>ニコ生サイドバー — 視聴履歴</title>
+    <link rel="stylesheet" href="history.css">
+</head>
+
+<body>
+    <!-- 視聴履歴の一覧（doc/09 項目DN）。中身は src/ui/historyPage.js が描く（dist/history.js）。
+         開くのはサイドバーの設定の「履歴を見る」（SW の watchHistory:open が新しいタブで開く）。
+         ⚠️ 文の間で改行しないこと（HTML の改行は空白になり、日本語の文の間に余分な空白が出る）。 -->
+    <div class="page">
+        <header class="hero">
+            <div class="hero-head">
+                <h1>視聴履歴</h1>
+                <p class="hero-sub">よく見る順は、この点数の高い配信者ほど上に並べます。</p>
+            </div>
+            <div class="stats">
+                <div class="stat">
+                    <span class="stat-value" id="stat_count">0</span>
+                    <span class="stat-label">配信者</span>
+                </div>
+                <div class="stat">
+                    <span class="stat-value" id="stat_total">0</span>
+                    <span class="stat-label">点数の合計</span>
+                </div>
+                <div class="stat stat-top">
+                    <span class="avatar avatar-sm" id="stat_top_avatar"></span>
+                    <span class="stat-top-text">
+                        <span class="stat-value stat-top-name" id="stat_top_name">—</span>
+                        <span class="stat-label">いちばん見ている配信者</span>
+                    </span>
+                </div>
+            </div>
+            <p class="fill-status" id="fill_status" role="status" hidden></p>
+        </header>
+
+        <details class="rules">
+            <summary>点数のしくみ</summary>
+            <ul>
+                <li id="lead"></li>
+                <li>ここで直した点数は、開いているサイドバーの並びにすぐ反映されます。</li>
+                <li>名前とアイコンは、この画面を開いた時に、履歴にある配信者の ID をニコ生に問い合わせて取得します（ログインの情報は送りません）。その配信者を見た時や、サイドバーに出た時にも入ります。Kick はチャンネル名で出ます。</li>
+                <li>アイコンの画像は、ニコ生と Kick から読み込みます。</li>
+                <li>点数は端末の中にだけ保存していて、どこにも送信していません。</li>
+            </ul>
+        </details>
+
+        <div class="toolbar" id="toolbar">
+            <label class="search">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="M20 20l-4.2-4.2"></path></svg>
+                <input type="search" id="filter" placeholder="名前・ID で絞り込み" aria-label="名前・ID で絞り込み">
+            </label>
+            <div class="segmented" id="service_filter" role="group" aria-label="サービス">
+                <button type="button" data-service="" class="is-active" aria-pressed="true">すべて<span class="seg-count"></span></button>
+                <button type="button" data-service="nico" aria-pressed="false">ニコ生<span class="seg-count"></span></button>
+                <button type="button" data-service="kick" aria-pressed="false">Kick<span class="seg-count"></span></button>
+            </div>
+            <select id="sort" aria-label="並び">
+                <option value="points">点数の多い順</option>
+                <option value="recent">最後に見た順</option>
+                <option value="name">名前順</option>
+            </select>
+            <span class="count" id="count"></span>
+        </div>
+
+        <div class="list" id="list" role="list" hidden>
+            <div class="list-head" aria-hidden="true">
+                <span class="h-rank">順位</span>
+                <span class="h-who">配信者</span>
+                <span class="h-last">最後に見た</span>
+                <span class="h-points">点数</span>
+                <span class="h-ops"></span>
+            </div>
+            <div id="rows"></div>
+        </div>
+        <div class="empty" id="empty" hidden>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="12" rx="2"></rect><path d="M8 21h8M12 17v4"></path></svg>
+            <p class="empty-title">履歴はまだありません</p>
+            <p class="empty-text">よく見る順の点数は、番組を見るたびに貯まります。</p>
+        </div>
+        <p class="no-match" id="no_match" hidden>一致する配信者はいません。</p>
+
+        <section class="danger-zone">
+            <div class="danger-text">
+                <h2>まとめて消す</h2>
+                <p>すべての配信者の視聴履歴（点数・名前・アイコン）を消します。元に戻せません。</p>
+            </div>
+            <button type="button" id="reset_all" class="danger">全部リセット</button>
+        </section>
+    </div>
+
+    <script src="history.js"></script>
+</body>
+
+</html>

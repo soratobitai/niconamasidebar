@@ -1,6 +1,6 @@
 import { elapsedTickMs, thumbnailTtlMs, thumbnailRetryBaseMs, thumbnailRetryMaxMs, thumbnailCrossfadeMs, watchPageBaseUrl, animIngestWaitMaxMs, defaultDwellMinutes, autoUpdateOffValue, fallbackUpdateIntervalSec } from '../config/constants.js'
 import { compareByActivePoint } from '../utils/programOrder.js'
-import { getWatchPoints, ownerKeyOf } from '../services/watchHistory.js'
+import { getWatchPoints, ownerKeyOf, noteOwner } from '../services/watchHistory.js'
 import { kickChannelSlugOf } from '../utils/kickChannel.js'
 import { formatElapsed } from '../ui/elapsedTime.js'
 import { estimateConcurrentViewers } from '../utils/momentum.js'
@@ -889,7 +889,11 @@ export function applyRankAttributes(el, data) {
     // 履歴が未読み込みなら 0。全員 0 なら第2キー（人気順）で並ぶので、順位が壊れることはない。
     // ⚠️ **画面には出さない**（テスト表示の「7pt」は 1.20.4 で撤去・doc/09 項目CM-2）。
     //    値は並べ替え専用。出し直したくなったら設定にすること。
-    el.setAttribute('data-watch-count', String(getWatchPoints(ownerKeyOf(data))))
+    const ownerKey = ownerKeyOf(data)
+    el.setAttribute('data-watch-count', String(getWatchPoints(ownerKey)))
+    // 視聴履歴の一覧で出す名前とアイコンを覚える（doc/09 項目DN）。履歴にある配信者だけ・変わった時だけ・まとめて書く（watchHistory.js）。
+    // ここはフォロー中もランキングも、両ページとも必ず通る（カードを作る時・書き直す時）。
+    if (data && data.contentOwner) noteOwner(ownerKey, { name: data.contentOwner.name, icon: data.contentOwner.icon })
 }
 
 /**
@@ -1592,17 +1596,16 @@ export function buildSidebarShell({ reloadImageURL, optionsImageURL }) {
                                         <input type="radio" id="programsSort2" name="programsSort" value="active"><label for="programsSort2">人気順</label>
                                         <input type="radio" id="programsSort3" name="programsSort" value="recommend"><label for="programsSort3">よく見る順</label>
                                     </div>
-                                    <!-- よく見る順の履歴をリセットする（doc/09 項目CW）。
+                                    <!-- よく見る順の視聴履歴の一覧を開く（doc/09 項目DN・2026-12-20 利用者「配信者ごとにリセット・別の画面でリスト・数値を見る・編集」）。
+                                         以前はここに「履歴をリセット」（全部消す・2段階・項目CW）があった。全部リセットは一覧の画面へ移した（利用者判断）。
                                          ⚠️ ここはテンプレートリテラルの中。バックティックを書かないこと。
                                          🔴 **設定ではなく「操作」。** optionKeys に足さないこと（保存するものが無い）。
                                          🔴 **type="button" にすること。** 既定の submit だとフォームが送信され、
                                             設定パネルが閉じる／ページが再読み込みされる。
-                                         ⚠️ 取り消せないので**2段階**（1回目は文言が確認へ変わるだけ）。
-                                            状態は**ボタン自身の文言**で出す（小さく目立たなく置くため、別枠を持たない）。
-                                         ⚠️ 出すのは「よく見る順」を選んでいる時だけ（opt-recommend-only）。 -->
+                                         ⚠️ 出すのは「よく見る順」を選んでいる時だけ（opt-recommend-only・履歴は他の並びに効かない）。 -->
                                     <div class="opt-recommend-only" hidden>
-                                        <span class="help-wrap"><span class="help-icon" aria-label="ヘルプ" tabindex="0">?</span><span class="help-tooltip" role="tooltip">よく見る順で使う視聴履歴を全部消します。<b>元に戻せません。</b><br><br>どの配信者をどれだけ見たかを端末の中に保存しているだけで、どこにも送信していません。</span></span>
-                                        <button type="button" id="reset_watch_points" class="opt-inline-reset">履歴をリセット</button>
+                                        <span class="help-wrap"><span class="help-icon" aria-label="ヘルプ" tabindex="0">?</span><span class="help-tooltip" role="tooltip">よく見る順で使う視聴履歴を、配信者ごとに見たり、点数を直したり、消したりできます（別のタブで開きます）。<br><br>点数は端末の中にだけ保存していて、どこにも送信していません。一覧を開くと、名前とアイコンを出すために、履歴にある配信者の ID をニコ生に問い合わせ、アイコンの画像をニコ生と Kick から読み込みます。</span></span>
+                                        <button type="button" id="open_watch_history" class="opt-inline-button">履歴を見る</button>
                                     </div>
                                 </div>
                                 <!-- 🔴 **「人気順の基準」（W のスライダー）は 2026-08-12 に廃止した**（doc/09 項目CU）。

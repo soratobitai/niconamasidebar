@@ -94,6 +94,7 @@
 | `https://www.nicovideo.jp/user/${contentOwner.id}` | user配信の投稿者ページ / レガシー分岐（サムネURLの `/(\d+)\.jpg/` から抽出） | `makeProgramElement` |
 | `https://ch.nicovideo.jp/${contentOwner.id}` | channel配信のチャンネルページ | `makeProgramElement` |
 | `https://live.nicovideo.jp/follow?status=onair` | 詳細フロントAPIの元ページ（実取得は §1-2 の `front/api/pages/follow/v1/programs`）（ヘッダの「フォロー中の番組」リンクは 2026-12-20 に見出しのタブにして無くなった） | `followPageSource.js` / `buildSidebarShell` |
+| `https://live.nicovideo.jp/front/api/v2/user-broadcast-history?providerId=<ID>&providerType=user\|channel&limit=1…` | 視聴履歴の一覧で配信者の名前とアイコンを取る（ログイン不要・cookie を送らない・許可は要らない・2026-12-20・項目DN） | `ownerLookup.js`（`userBroadcastHistoryAPI`） |
 | `https://account.nicovideo.jp/login` | API失敗時の `#api_error` 内ログインリンク | `buildSidebarShell` |
 
 - **サムネ画像取得(GET)**: user=`liveScreenshotThumbnailUrls.middle`（`?cache=<ms>`）、channel=`large1280x720ThumbnailUrl`。いずれも**フロントAPI（or 補完詳細API）で storage に保存済みの安定URL**を、番組ごとの自己連鎖タイマー（基準 `updateThumbnailInterval`=20秒）がキャッシュバスター付きで再取得するだけ。例外として、ライブサムネ空かつ放送開始から `newProgramFastPollMs`=3分以内の若い user 番組だけ、各サイクルで詳細API(`fetchProgramInfo`)を1回追撃してライブスクショを補完する（`_fetchLiveThumbIfPendingYoung`）。TTL10秒・失敗バックオフ2〜60秒・最終フォールバック `images/loading.gif`。
@@ -185,6 +186,13 @@ div.program_container[id=<数値ID>, active-point=<推定同接>, data-begin-at=
 | `autoNextProgram` | `'off'` | `on`/`off` | optionsHandler |
 | `sidebarMainTab` | `'follow'` | `follow`/`ranking` | ui/rankingTab.js（見出しのタブのクリック・2026-12-20） |
 | `rankingKind` | `'user'` | `user`/`official` | ui/rankingTab.js（ランキングの種類のクリック） |
+
+設定ではない保存（`optionKeys` に入れない・設定の保存で書き戻さない＝項目CP）:
+
+| キー | 形 | 書き手 |
+|------|----|--------|
+| `watchCounts` | 配信者キー（`nico:<id>` / `kick:<slug>`）→ `{ points, lastAt }` | services/watchHistory.js だけ（見た時・一覧の画面で直した時）。上限500人（最後に見たのが古い順に落とす） |
+| `watchOwners` | 配信者キー → `{ name, icon, lookedUpAt }`（2026-12-20 から・項目DN） | services/watchHistory.js の `noteOwner`（カード・視聴ページ）と `saveOwners`（一覧の画面の問い合わせ）だけ。履歴にある配信者だけ。点数とは別のキー。空の値では上書きしない |
 
 - 読み: `getOptions` が get→defaultマージ→**setで書き戻す副作用**あり。
 - 監視: `chrome.storage.onChanged`（→ [04-data-flow §9](./04-data-flow.md)）。
@@ -306,6 +314,7 @@ div.program_container[id=<数値ID>, active-point=<推定同接>, data-begin-at=
 | `kick:extraPermissions` | 後から足した origin（`EXTRA_ORIGINS`）のうち、まだ許可されていないものを返す。**Kick 連携が無効なら空**。サイドバーの「新しい許可」の案内が使う（doc/09 項目DE） |
 | `kick:status` | 権限の有無を返す |
 | `kick:openOptions` | オプションページを開く（コンテンツスクリプトからは `openOptionsPage()` を呼べない） |
+| `watchHistory:open` | 視聴履歴の一覧（`history.html`）を新しいタブで開く（送ったタブの隣・2026-12-20・項目DN）。`tabs` の許可は要らない |
 | `kick:stateChanged` | **SW から各タブへの通知**。権限が外れた時に Kick のカードを即座に消すため |
 | `img:fetch` | **kick.com 上の動くサムネ専用の画像中継。**URLを受けて data URL で返す |
 

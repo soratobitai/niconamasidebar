@@ -5,7 +5,7 @@
 | コマンド | 実体 | 用途 |
 |---------|------|------|
 | `npm run dev` | `vite` | 開発サーバ（このプロジェクトでは主に watch/build を使う） |
-| `npm run build` | `vite build` | **本番ビルド**。`dist/` を生成 |
+| `npm run build` | `vite build` ×3（main・`vite.kickpage.config.js`・`vite.history.config.js`） | **本番ビルド**。`dist/` を生成（main.js・kickpage.js・history.js） |
 | `postbuild`（自動） | `node scripts/remove-maps.js` | build 後に `dist/**/*.map` を削除 |
 | `npm run watch` | `vite build --watch` | ソース変更を監視して都度ビルド（拡張開発向き） |
 | `npm run preview` | `vite preview` | ビルド結果のプレビュー |

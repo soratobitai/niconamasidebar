@@ -660,8 +660,10 @@ async function recommendOrder() {
     // ⚠️ 並べ替えの**書き方**（Map か素のオブジェクトか）を写さないこと。2026-08-10 に
     //    保存の作りを変えた時、実装は正しいのにここだけ落ちた。見たいのは2つだけ:
     //    「上限があること」と「落とす順が最後に見た時刻であること」。
-    check('CM ⑦ 上限を超えたら最後に見たのが古い順に落とす',
-        /watchHistoryMaxOwners/.test(wh) && /lastAt \|\| 0\) - \(/.test(wh))
+    // 2026-12-20: 一覧の画面で直した時刻（editedAt）も「最後」として数えるようにした（doc/09 項目DN のレビュー 11）。並べ方の動きは DN の検査が実際に確かめる
+    check('CM ⑦ 上限を超えたら最後に見た（直した）のが古い順に落とす',
+        /watchHistoryMaxOwners/.test(wh) && /sort\(\(a, b\) => lastOf\(a\) - lastOf\(b\)\)/.test(wh)
+        && /const lastOf = \(k\) => Math\.max\(Number\(raw\[k\]\.lastAt\) \|\| 0, Number\(raw\[k\]\.editedAt\) \|\| 0\)/.test(wh))
 
     // 🔴 保存先。localStorage だとニコ生と kick.com で履歴が別々になる。
     check('CM 🔴 保存は chrome.storage.local（localStorage を使わない）',
@@ -2263,14 +2265,16 @@ async function watchPointsResetGroup() {
     const oh = stripComments(rd('handlers/optionsHandler.js'))
     const wh = stripComments(rd('services/watchHistory.js'))
 
-    // --- ① UI ---
-    check('CW 設定にリセットのボタンがある', /id="reset_watch_points"/.test(sb))
+    // --- ① UI（設定の「履歴を見る」）---
+    // 2026-12-20 に「履歴をリセット」（全部消す・2段階）から置き換えた（利用者判断・項目DN）。全部リセットは一覧の画面へ移した。
+    check('CW 設定に「履歴を見る」のボタンがある（「履歴をリセット」は一覧の画面の「全部リセット」へ移した・項目DN）',
+        /id="open_watch_history"/.test(sb) && !/id="reset_watch_points"/.test(sb))
     // 🔴 置き場所は「表示順序」の枠の中（利用者指定）。独立したセクションにしない。
     const sortSection = (sb.match(/表示順序[\s\S]*?name="programsSort" value="recommend"[\s\S]*?<\/div>\s*<\/div>/) || [''])[0]
     check('CW （空振り防止）表示順序の枠を取り出せている',
         /value="recommend"/.test(sortSection), sortSection.length + ' 文字')
-    check('CW 🔴 リセットは表示順序の枠の中にある',
-        /id="reset_watch_points"/.test(sortSection))
+    check('CW 🔴 「履歴を見る」は表示順序の枠の中にある',
+        /id="open_watch_history"/.test(sortSection))
     // 🔴 **CSS で display を当てたら [hidden] の打ち消しも要る。**
     //    UA の `[hidden] { display: none }` はクラス指定より弱いので、クラス側の display が勝ち、
     //    **JS が hidden を立てても消えない。** 2026-08-12 に実際にそうなった（利用者報告
@@ -2299,36 +2303,41 @@ async function watchPointsResetGroup() {
     check('CW 🔴 切り替えた時にも出し分けを更新する（保存だけして放置しない）',
         /name === 'programsSort'[\s\S]{0,300}?syncRecommendOnlySections\(\)/.test(oh))
     check('CW 🔴 type="button"（既定の submit だとフォームが送信されてしまう）',
-        /<button type="button" id="reset_watch_points"/.test(sb))
+        /<button type="button" id="open_watch_history"/.test(sb))
     const { optionKeys } = await import('../src/config/constants.js')
-    check('CW 🔴 optionKeys に足していない',
-        !optionKeys.some((k) => /watch|reset/i.test(k)), optionKeys.join(','))
+    check('CW 🔴 optionKeys に足していない（設定ではなく操作・履歴の名前も）',
+        !optionKeys.some((k) => /watch|reset|history/i.test(k)), optionKeys.join(','))
 
-    // --- ② 実際に動かす（2段階・消える・0件の扱い） ---
+    // --- ② 押すと SW に一覧を開かせる・全部消すと並べ替え直す ---
     const { installMockDom } = await import('./mock-dom.mjs')
     const dom = installMockDom()
     const savedChrome = globalThis.chrome
     const store = { watchCounts: { 'nico:1': { points: 5, lastAt: 1 }, 'nico:2': { points: 3, lastAt: 2 } } }
     let removed = 0
+    const sent = []
     const listeners = []
     globalThis.chrome = {
-        runtime: { id: 'test-extension-id', lastError: null, getURL: (p) => p },
+        runtime: {
+            id: 'test-extension-id', lastError: null, getURL: (p) => p,
+            sendMessage: (msg, cb) => { sent.push(msg && msg.type); if (cb) cb() },
+        },
         storage: {
             local: {
                 get: async (k) => (k in store ? { [k]: store[k] } : {}),
                 set: (o, cb) => { Object.assign(store, o); if (cb) cb() },
                 remove: async (k) => {
                     removed++
-                    const old = store[k]; delete store[k]
-                    // 本物は削除でも onChanged を起こす（newValue は undefined）
-                    for (const fn of listeners) fn({ [k]: { oldValue: old } }, 'local')
+                    // 本物はキーの配列も受け、削除でも onChanged を起こす（newValue は undefined）
+                    const ch = {}
+                    for (const x of [].concat(k)) { ch[x] = { oldValue: store[x] }; delete store[x] }
+                    for (const fn of listeners) fn(ch, 'local')
                 },
             },
             onChanged: { addListener: (fn) => listeners.push(fn) },
         },
     }
     try {
-        const { recordWatch, getWatchPoints, startWatchHistorySync, watchHistorySize } =
+        const { recordWatch, getWatchPoints, startWatchHistorySync, clearWatchHistory } =
             await import('../src/services/watchHistory.js')
         const { setupOptionsHandler } = await import('../src/handlers/optionsHandler.js')
 
@@ -2338,37 +2347,26 @@ async function watchPointsResetGroup() {
         //    自分で分かっている値を足して、その値で判定する。
         await recordWatch('cw:1', 5)
         await recordWatch('cw:2', 3)
-        const before = watchHistorySize()
-        check('CW （空振り防止）前提: 記録が入っている',
-            getWatchPoints('cw:1') === 5 && before >= 2, `cw:1=${getWatchPoints('cw:1')} / ${before}人`)
+        check('CW （空振り防止）前提: 記録が入っている', getWatchPoints('cw:1') === 5, `cw:1=${getWatchPoints('cw:1')}`)
 
         // 消えた後に並べ替え直す経路（別タブと同じ道）が生きているか
         let reranked = 0
         startWatchHistorySync(() => { reranked++ })
 
-        // 設定パネルの DOM を用意して配線する
-        const panel = dom.root
         const btn = document.createElement('button')
-        btn.id = 'reset_watch_points'
-        panel.appendChild(btn)
+        btn.id = 'open_watch_history'
+        dom.root.appendChild(btn)
         setupOptionsHandler({}, () => { }, () => { })
-
-        // 1回目: 確認へ変わるだけ。**消えない**
         btn.fire('click')
         await new Promise((r) => setTimeout(r, 0))
-        check('CW 🔴 1回目では消えない（押し間違いで全部消えない）',
-            removed === 0 && watchHistorySize() === before, `remove ${removed}回 / ${watchHistorySize()}人`)
-        check('CW 1回目は何人ぶん消えるかを出す（文言はボタン自身）',
-            new RegExp(before + '人ぶん').test(String(btn.textContent)), String(btn.textContent))
-        check('CW 確認中だけ目立たせる（小さく置いている以上、気付ける手がかりが要る）',
-            btn.classList.contains('is-armed'), String(btn.className))
+        check('CW 🔴 「履歴を見る」は SW に一覧の画面を開かせる（watchHistory:open）',
+            sent.includes('watchHistory:open'), sent.join(',') || '送っていない')
+        check('CW 「履歴を見る」は何も消さない', removed === 0 && getWatchPoints('cw:1') === 5, `remove ${removed}回`)
 
-        // 2回目: 消える
-        btn.fire('click')
-        await new Promise((r) => setTimeout(r, 0))
-        check('CW 2回目で消える',
-            removed === 1 && watchHistorySize() === 0 && getWatchPoints('cw:1') === 0,
-            `remove ${removed}回 / ${watchHistorySize()}人`)
+        // 全部リセット（一覧の画面から呼ぶのと同じ関数）
+        await clearWatchHistory()
+        check('CW 全部リセットで消える', getWatchPoints('cw:1') === 0 && getWatchPoints('cw:2') === 0 && !('watchCounts' in store),
+            `remove ${removed}回`)
         check('CW 🔴 消した後に並べ替え直す（storage.onChanged 経由・自分のタブでも走る）',
             reranked >= 1, `${reranked} 回`)
     } finally {
@@ -2377,12 +2375,792 @@ async function watchPointsResetGroup() {
     }
 
     // --- ③ 道を2本にしない ---
-    check('CW 🔴 リセットから直接 rerank を呼ばない（別タブと同じ道に一本化）',
-        !/clearWatchHistory\(\)[\s\S]{0,200}?rerank/i.test(oh),
-        '2本あると片方だけ直す事故が起きる')
+    const hp = stripComments(rd('ui/historyPage.js'))
+    check('CW 🔴 一覧の画面は並べ替えを呼ばず、storage を直接書かない（書き換えは watchHistory.js の関数だけ・別タブと同じ道）',
+        !/rerank/i.test(hp) && !/chrome\.storage/.test(hp) && !/rerank/i.test(oh))
     check('CW 履歴を消す実装は1つだけ',
-        (wh.match(/export async function clearWatchHistory/g) || []).length === 1
+        (wh.match(/export (?:async )?function clearWatchHistory\b/g) || []).length === 1
         && !/storage\.local\.remove\('watchCounts'\)/.test(oh))
+}
+
+/**
+ * DN: 視聴履歴の一覧の画面（history.html・2026-12-20 利用者依頼）。
+ * 配信者ごとに点数を見せ、直し（直接入力と＋／−）、消す（1件・全部）。名前は点数とは別のキーに覚える。
+ *
+ * 🔴 守るもの: ①直しても他のタブが足した点を消さない（1件だけ読み直して書く）・最後に見た日時を変えない
+ *    ②名前は履歴にある配信者だけ・点数のキーに書かない ③点数が変わっても並べ替えない・入力中の欄を上書きしない
+ *    ④消すのは2段階 ⑤画面・ビルド・SW・設定のボタンがつながっている
+ */
+async function watchHistoryPageGroup() {
+    console.log('=== DN 視聴履歴の一覧（配信者ごとに見る・直す・消す） ===')
+    const { readFileSync, existsSync } = await import('fs')
+    const rdApp = (f) => readFileSync(new URL('../' + f, import.meta.url), 'utf8')
+    const nap = (ms) => new Promise((r) => setTimeout(r, ms))
+    const settle = async () => { for (let i = 0; i < 6; i++) await nap(0) }
+
+    // --- ① 履歴の読み書き（services/watchHistory.js） ---
+    const savedChrome = globalThis.chrome
+    const store = {}
+    const sets = []
+    const gets = []
+    const removes = []
+    let failRemove = false
+    const listeners = []
+    const clone = (v) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)))
+    const fireChanged = (changes) => { for (const fn of listeners.slice()) fn(changes, 'local') }
+    globalThis.chrome = {
+        runtime: { id: 'dn-test', lastError: null, getURL: (p) => p },
+        storage: {
+            local: {
+                get: async (k) => { gets.push(k); return (typeof k === 'string' && k in store ? { [k]: clone(store[k]) } : {}) },
+                set: async (o) => {
+                    const ch = {}
+                    for (const [k, v] of Object.entries(o)) { ch[k] = { oldValue: store[k], newValue: clone(v) }; store[k] = clone(v); sets.push(k) }
+                    fireChanged(ch)
+                },
+                remove: async (k) => {
+                    const ks = [].concat(k)
+                    removes.push(ks.join('+'))
+                    if (failRemove) throw new Error('remove failed')
+                    const ch = {}
+                    for (const x of ks) { ch[x] = { oldValue: store[x] }; delete store[x] }
+                    fireChanged(ch)
+                },
+            },
+            onChanged: { addListener: (fn) => listeners.push(fn) },
+        },
+    }
+    let wh = null
+    try {
+        wh = await import('../src/services/watchHistory.js')
+        await wh.recordWatch('dn:a', 5, 1000)
+        await wh.recordWatch('dn:b', 3, 2000)
+        // 別のタブが直前に足した・初めて見た（このタブの表は古い）
+        store.watchCounts['dn:b'].points = 10
+        store.watchCounts['dn:c'] = { points: 7, lastAt: 3000 }
+        const okSet = await wh.setWatchPoints('dn:a', 42)
+        check('DN 🔴 点数を直す: その1件だけ書く（別のタブが足した点を消さない）・最後に見た日時は変えない',
+            okSet === true && store.watchCounts['dn:a'].points === 42 && store.watchCounts['dn:a'].lastAt === 1000
+            && store.watchCounts['dn:b'].points === 10 && store.watchCounts['dn:c'].points === 7, JSON.stringify(store.watchCounts))
+        store.watchCounts['dn:a'].points = 50 // 別のタブで見て増えた
+        await wh.addWatchPoints('dn:a', 1)
+        check('DN 🔴 ＋／−は書く直前の値に足す（別のタブの加点を取りこぼさない）', store.watchCounts['dn:a'].points === 51,
+            String(store.watchCounts['dn:a'].points))
+        await Promise.all([wh.addWatchPoints('dn:a', 1), wh.addWatchPoints('dn:a', 1), wh.addWatchPoints('dn:a', -1)])
+        check('DN 連打は同じタブの中で1つずつ書く（1点も消えない）', store.watchCounts['dn:a'].points === 52,
+            String(store.watchCounts['dn:a'].points))
+        // 🔴 −は保存する側でも1点で止める（画面の判断は保存が戻る前の値＝素早く2回押す・2つのタブで押すと 0 になって消えていた）
+        await wh.recordWatch('dn:m', 2, 4000)
+        await Promise.all([wh.addWatchPoints('dn:m', -1), wh.addWatchPoints('dn:m', -1)])
+        check('DN 🔴 −を素早く2回押しても1点で止まる（消えない）', !!store.watchCounts['dn:m'] && store.watchCounts['dn:m'].points === 1,
+            JSON.stringify(store.watchCounts['dn:m']))
+        sets.length = 0
+        await wh.addWatchPoints('dn:m', -1)
+        await wh.setWatchPoints('dn:m', 1)
+        check('DN 点数が変わらない書き換えは書かない（全タブに変化の知らせを出さない）', sets.length === 0, sets.join(',') || 'なし')
+        await wh.setWatchPoints('dn:m', 5)
+        check('DN 直した時刻（editedAt）を残す・最後に見た日時はそのまま',
+            (store.watchCounts['dn:m'] || {}).lastAt === 4000 && (store.watchCounts['dn:m'] || {}).editedAt > 4000, JSON.stringify(store.watchCounts['dn:m']))
+        await wh.setWatchPoints('dn:a', 1e9)
+        check('DN 点数の上限（打ち間違いで桁が増えても並びが壊れたままにならない）',
+            store.watchCounts['dn:a'].points === wh.WATCH_POINTS_EDIT_MAX, String(store.watchCounts['dn:a'].points))
+        check('DN 数字でなければ書かない',
+            (await wh.setWatchPoints('dn:a', NaN)) === false && store.watchCounts['dn:a'].points === wh.WATCH_POINTS_EDIT_MAX)
+        check('DN 履歴に無い配信者は作らない（別のタブで消された直後に直した時など）',
+            (await wh.setWatchPoints('dn:zzz', 5)) === false && !('dn:zzz' in store.watchCounts))
+
+        // 名前
+        sets.length = 0
+        wh.noteOwner('dn:nothere', { name: 'だれか' })
+        wh.noteOwner('dn:b', { name: 'ビー' })
+        wh.noteOwner('dn:b', { name: 'ビー' })
+        await wh.flushOwners()
+        check('DN 🔴 名前は履歴にある配信者だけ覚え、点数とは別のキーに書く（点数のキーに書くと全タブで並べ替え直しが走る）',
+            !!store.watchOwners && (store.watchOwners['dn:b'] || {}).name === 'ビー' && !('dn:nothere' in store.watchOwners)
+            && !sets.includes('watchCounts'), `${JSON.stringify(store.watchOwners)} / 書いた ${sets.join(',')}`)
+        sets.length = 0
+        wh.noteOwner('dn:b', { name: 'ビー' })
+        await wh.flushOwners()
+        check('DN 名前が変わっていなければ書かない（カードを描くたびに呼ばれる）', sets.length === 0, sets.join(',') || 'なし')
+        wh.noteOwner('dn:b', { name: 'ビー2' })
+        await wh.flushOwners()
+        check('DN 名前が変われば書き直す', (store.watchOwners['dn:b'] || {}).name === 'ビー2')
+        wh.noteOwner('dn:b', { icon: 'https://img.example/b.jpg' })
+        await wh.flushOwners()
+        wh.noteOwner('dn:b', { name: 'ビー2', icon: '' })
+        await wh.flushOwners()
+        wh.noteOwner('dn:b', { icon: 'http://img.example/insecure.jpg' })
+        await wh.flushOwners()
+        check('DN 🔴 アイコンも覚える・空の値では上書きしない（ミュートした配信者のカードはアイコンが空）・https だけ',
+            (store.watchOwners['dn:b'] || {}).icon === 'https://img.example/b.jpg' && store.watchOwners['dn:b'].name === 'ビー2',
+            JSON.stringify(store.watchOwners['dn:b']))
+        // 2つの出どころが違うアイコンを出した時: 保存と同じに戻った観測が来たら、古い書き込み待ちを捨てる（最後の観測が勝つ）
+        sets.length = 0
+        wh.noteOwner('dn:b', { icon: 'https://img.example/other.jpg' })
+        wh.noteOwner('dn:b', { icon: 'https://img.example/b.jpg' })
+        await wh.flushOwners()
+        check('DN 🔴 保存と同じに戻った観測が来たら、古い書き込み待ちを捨てる（交互に入れ替わらない）',
+            sets.length === 0 && store.watchOwners['dn:b'].icon === 'https://img.example/b.jpg', `書いた ${sets.join(',') || 'なし'}`)
+        // ⚠️ 名前の守りは2重（覚える時と書く時）。片方を壊してももう片方が働くので、それぞれの働きを数える
+        gets.length = 0
+        sets.length = 0
+        wh.noteOwner('dn:nothere2', { name: 'だれか2' })
+        wh.noteOwner('dn:b', { name: 'ビー2' })
+        await wh.flushOwners()
+        check('DN 🔴 履歴に無い配信者・同じ名前は、保存を読みにも行かない（カードを描くたびに呼ばれる）',
+            gets.length === 0 && sets.length === 0, `読んだ ${gets.join(',') || 'なし'}・書いた ${sets.join(',') || 'なし'}`)
+        // 別のタブが同じ名前を先に書いていた（このタブの表は古い）→ 書かない
+        // （別のタブは名前だけ書き換え、アイコンはそのまま）
+        store.watchOwners['dn:b'] = { name: 'ビー3', icon: 'https://img.example/b.jpg' }
+        sets.length = 0
+        wh.noteOwner('dn:b', { name: 'ビー3' })
+        await wh.flushOwners()
+        check('DN 保存の名前が既に同じなら書かない（別のタブが先に書いた時）', sets.length === 0, sets.join(',') || 'なし')
+        // このタブでは履歴にあるが、別のタブで消された配信者 → 名前を書かない（書き込みも起きない）
+        await wh.recordWatch('dn:gone2', 1)
+        delete store.watchCounts['dn:gone2']
+        sets.length = 0
+        wh.noteOwner('dn:gone2', { name: '消えた人2' })
+        await wh.flushOwners()
+        check('DN 保存の履歴に無い配信者の名前は書かない（別のタブで消された直後）',
+            sets.length === 0 && !('dn:gone2' in store.watchOwners), `書いた ${sets.join(',') || 'なし'}`)
+        wh.noteOwner('dn:c', { name: 'シー' })
+        await nap(1300)
+        check('DN 名前は少し待ってまとめて書く（呼んだだけで書かれる）', (store.watchOwners['dn:c'] || {}).name === 'シー',
+            JSON.stringify(store.watchOwners))
+        await wh.setWatchPoints('dn:b', 0)
+        check('DN 🔴 0 にするとその配信者の履歴を消す（名前も）',
+            !('dn:b' in store.watchCounts) && !('dn:b' in store.watchOwners))
+        await wh.removeWatchEntry('dn:c')
+        check('DN リセット（1件）で消える・ほかは残る',
+            !('dn:c' in store.watchCounts) && !('dn:c' in store.watchOwners) && ('dn:a' in store.watchCounts))
+        // 履歴から落ちた配信者の名前は次の書き込みで捨てる
+        store.watchOwners['dn:gone'] = { name: '消えた人', icon: '' }
+        wh.noteOwner('dn:a', { name: 'エー' })
+        await wh.flushOwners()
+        check('DN 履歴から落ちた配信者の名前は捨てる（名前だけ増え続けない）',
+            !('dn:gone' in store.watchOwners) && (store.watchOwners['dn:a'] || {}).name === 'エー')
+
+        // カードを描く処理（両ページ・フォロー中もランキングも通る）から名前を覚える
+        const { installMockDom } = await import('./mock-dom.mjs')
+        const dom = installMockDom()
+        try {
+            await wh.recordWatch('nico:dn9', 2)
+            const sbM = await import('../src/render/sidebar.js')
+            const card = document.createElement('div')
+            sbM.applyRankAttributes(card, { service: 'nico', contentOwner: { id: 'dn9', name: 'ナイン', icon: 'https://img.example/9.jpg' } })
+            await wh.flushOwners()
+            check('DN 🔴 カードを描く時に、履歴にある配信者の名前とアイコンを覚える（applyRankAttributes）',
+                (store.watchOwners['nico:dn9'] || {}).name === 'ナイン' && store.watchOwners['nico:dn9'].icon === 'https://img.example/9.jpg',
+                JSON.stringify(store.watchOwners))
+            // 視聴ページの配信者（実物の形・2026-12-20 に本物の視聴ページで確かめた）
+            const ed = document.createElement('script')
+            ed.id = 'embedded-data'
+            dom.root.appendChild(ed)
+            ed.dataset.props = JSON.stringify({
+                program: { supplier: { supplierType: 'user', name: 'うちゃん', pageUrl: 'http://www.nicovideo.jp/user/128121142', programProviderId: '128121142',
+                    icons: { uri50x50: 'https://img.nicoprofile.nimg.jp/usericon/s/12812/128121142.jpg?1713596703', uri150x150: 'https://img.nicoprofile.nimg.jp/usericon/12812/128121142.jpg?1713596703' } } },
+                socialGroup: { id: 'co0', name: '削除されたコミュニティ', type: 'community' },
+            })
+            const u = wh.currentOwnerOnNicoPage()
+            ed.dataset.props = JSON.stringify({
+                program: { supplier: { supplierType: 'channel', name: '株式会社ドワンゴ' } },
+                socialGroup: { id: 'ch2646439', name: 'テレビ朝日（ニコニコ実況）', type: 'channel', thumbnailImageUrl: 'https://secure-dcdn.cdn.nimg.jp/comch/channel-icon/128x128/ch2646439.jpg?1700103630' },
+            })
+            const c = wh.currentOwnerOnNicoPage()
+            check('DN 🔴 視聴ページの配信者の名前とアイコン: 素人は supplier.name と icons・チャンネルは socialGroup.name と thumbnailImageUrl（supplier は運営会社）',
+                u.key === 'nico:128121142' && u.name === 'うちゃん' && c.key === 'nico:ch2646439' && c.name === 'テレビ朝日（ニコニコ実況）'
+                && u.icon === 'https://img.nicoprofile.nimg.jp/usericon/12812/128121142.jpg?1713596703'
+                && c.icon === 'https://secure-dcdn.cdn.nimg.jp/comch/channel-icon/128x128/ch2646439.jpg?1700103630'
+                && wh.currentOwnerKeyOnNicoPage() === 'nico:ch2646439', `${JSON.stringify(u)} / ${JSON.stringify(c)}`)
+        } finally {
+            dom.restore()
+        }
+
+        // 一覧の行・配信者のページ
+        const entries = await wh.readWatchHistoryEntries()
+        const ea = entries.find((e) => e.key === 'dn:a')
+        check('DN 一覧の行（今の保存の姿・名前つき）', !!ea && ea.name === 'エー' && ea.points === wh.WATCH_POINTS_EDIT_MAX,
+            JSON.stringify(ea))
+        check('DN 配信者のページ（素人・チャンネル・Kick・分からない）',
+            wh.ownerPageUrlOf('nico:128121142') === 'https://www.nicovideo.jp/user/128121142'
+            && wh.ownerPageUrlOf('nico:ch2646439') === 'https://ch.nicovideo.jp/ch2646439'
+            && wh.ownerPageUrlOf('kick:someone') === 'https://kick.com/someone' && wh.ownerPageUrlOf('nico:co0') === '')
+        removes.length = 0
+        const cleared = await wh.clearWatchHistory()
+        check('DN 🔴 全部リセットは名前も消す・2つのキーを1回で消す・消せたかを返す',
+            cleared === true && !('watchCounts' in store) && !('watchOwners' in store) && removes.join('|') === 'watchCounts+watchOwners',
+            `${removes.join('|')} / 残り ${Object.keys(store).join(',')}`)
+        await wh.recordWatch('dn:z', 1)
+        failRemove = true
+        const notCleared = await wh.clearWatchHistory()
+        failRemove = false
+        check('DN 消せなかった時は false を返す（画面が「消せませんでした」を出す）', notCleared === false)
+        // 上限（500人）を超えた時は、最後に見た・直した時刻の古い順に落とす（直した配信者を先に落とさない）
+        {
+            const { watchHistoryMaxOwners } = await import('../src/config/constants.js')
+            const many = {}
+            for (let i = 0; i < watchHistoryMaxOwners; i++) many['dn:cap' + i] = { points: 1, lastAt: 10000 + i }
+            many['dn:cap0'] = { points: 99, lastAt: 1, editedAt: 999999 } // 見ていないが、最近直した
+            store.watchCounts = many
+            await wh.recordWatch('dn:capnew', 1, 2000000)
+            check('DN 🔴 上限を超えた時、直した配信者を先に落とさない（直した時刻も「最後」として数える）',
+                'dn:cap0' in store.watchCounts && !('dn:cap1' in store.watchCounts) && 'dn:capnew' in store.watchCounts
+                && Object.keys(store.watchCounts).length === watchHistoryMaxOwners, `${Object.keys(store.watchCounts).length}人`)
+        }
+    } finally {
+        globalThis.chrome = savedChrome
+    }
+
+    // --- ② 一覧の画面（ui/historyPage.js）を偽の DOM で動かす ---
+    {
+        const { installMockDom } = await import('./mock-dom.mjs')
+        const hp = await import('../src/ui/historyPage.js')
+        const dom = installMockDom()
+        try {
+            const mk = (tag, id) => { const e = document.createElement(tag); e.id = id; dom.root.appendChild(e); return e }
+            const lead = mk('li', 'lead')
+            const toolbar = mk('div', 'toolbar')
+            const filter = mk('input', 'filter')
+            const sf = mk('div', 'service_filter')
+            for (const sv of hp.HISTORY_SERVICES) {
+                const b = document.createElement('button')
+                b.setAttribute('data-service', sv)
+                const c = document.createElement('span')
+                c.className = 'seg-count'
+                b.appendChild(c)
+                sf.appendChild(b)
+            }
+            const sortEl = mk('select', 'sort')
+            const count = mk('span', 'count')
+            const list = mk('div', 'list')
+            const tbody = mk('div', 'rows')
+            const empty = mk('div', 'empty')
+            const noMatch = mk('p', 'no_match')
+            const all = mk('button', 'reset_all')
+            const statCount = mk('span', 'stat_count')
+            const statTotal = mk('span', 'stat_total')
+            const statTopName = mk('span', 'stat_top_name')
+            const statTopAvatar = mk('span', 'stat_top_avatar')
+            const NOW = Date.parse('2026-12-20T12:00:00')
+            let data = [
+                { key: 'nico:1', service: 'nico', id: '1', name: 'エー', icon: 'https://img.example/1.jpg', points: 5, lastAt: NOW - 3 * 3600e3, pageUrl: 'https://www.nicovideo.jp/user/1' },
+                { key: 'kick:bee', service: 'kick', id: 'bee', name: '', icon: '', points: 9, lastAt: NOW - 2 * 86400e3, pageUrl: 'https://kick.com/bee' },
+                { key: 'nico:ch2', service: 'nico', id: 'ch2', name: 'シー', icon: '', points: 1, lastAt: NOW - 20 * 60e3, pageUrl: 'https://ch.nicovideo.jp/ch2' },
+            ]
+            const calls = []
+            let notify = null
+            let failNext = false
+            let clearFails = false
+            // 書いたら保存の変化として知らせる（本物の storage.onChanged と同じ道）
+            const apply = (fn) => { fn(); if (notify) notify() }
+            const page = hp.createHistoryPage({
+                doc: document,
+                read: async () => data.map((e) => ({ ...e })),
+                subscribe: (cb) => { notify = cb },
+                setPoints: async (key, v) => {
+                    calls.push(['set', key, v])
+                    if (failNext) { failNext = false; return false }
+                    apply(() => { data = v <= 0 ? data.filter((e) => e.key !== key) : data.map((e) => (e.key === key ? { ...e, points: v } : e)) })
+                    return true
+                },
+                addPoints: async (key, d) => {
+                    calls.push(['add', key, d])
+                    apply(() => { data = data.map((e) => (e.key === key ? { ...e, points: e.points + d } : e)) })
+                    return true
+                },
+                remove: async (key) => { calls.push(['remove', key]); apply(() => { data = data.filter((e) => e.key !== key) }); return true },
+                clearAll: async () => { calls.push(['clear']); if (clearFails) return false; apply(() => { data = [] }); return true },
+                rules: { intervalMin: 6, maxPerVisit: 10, maxPoints: 99999 },
+                // 確認を戻すまでの時間。⚠️ 短くしないこと（確認の文言を見る前に、待ちの間に戻ってしまう＝実際に踏んだ）
+                confirmMs: 400,
+                now: () => NOW,
+                relativeTickMs: 0, // 「3時間前」を進めるタイマーを張らない（張ると検査が終わらない）
+            })
+            await page.start()
+            await settle()
+            const rowOf = (key) => tbody.children.find((tr) => tr.getAttribute('data-key') === key)
+            const q = (tr, cls) => tr.querySelector('.' + cls)
+            const partsOf = (tr) => ({
+                rank: q(tr, 'rank'), avatar: q(tr, 'avatar'), link: q(tr, 'owner-name'), badge: q(tr, 'service'), idEl: q(tr, 'owner-id'),
+                meter: q(tr, 'meter-fill'), last: q(tr, 'last'), minus: q(tr, 'step-minus'), input: q(tr, 'points-input'), plus: q(tr, 'step-plus'), reset: q(tr, 'reset'),
+            })
+            check('DN 一覧: 開いた時は点数の多い順', page.visibleKeys().join(',') === 'kick:bee,nico:1,nico:ch2', page.visibleKeys().join(','))
+            check('DN 説明文の数字は設定値から（6分ごと・見続けた分は1回の視聴で10点まで）',
+                /見続けると6分ごとに1点増えます（見続けた分は1回の視聴で10点まで）/.test(lead.textContent), lead.textContent)
+            const a = partsOf(rowOf('nico:1'))
+            const b = partsOf(rowOf('kick:bee'))
+            const c = partsOf(rowOf('nico:ch2'))
+            check('DN 名前・サービス・配信者のページ・ID・点数',
+                a.link.textContent === 'エー' && a.idEl.textContent === '1' && a.link.href === 'https://www.nicovideo.jp/user/1'
+                && a.avatar.href === 'https://www.nicovideo.jp/user/1' && a.badge.textContent === 'ニコ生' && b.badge.textContent === 'Kick'
+                && a.input.value === '5' && list.hidden === false && toolbar.hidden === false && count.textContent === '3人')
+            check('DN 名前が分からない配信者は ID を名前の場所に出す', b.link.textContent === 'bee' && b.idEl.textContent === ''
+                && rowOf('kick:bee').classList.contains('no-name'))
+            check('DN 最後に見た日時は「◯前」（そのままの日時は添える）',
+                a.last.textContent === '3時間前' && b.last.textContent === '2日前' && c.last.textContent === '20分前'
+                && a.last.title === hp.formatLastAt(NOW - 3 * 3600e3), `${a.last.textContent} / ${b.last.textContent} / ${c.last.textContent}`)
+            check('DN 順位（点数で決まる・1〜3位は色付き）',
+                b.rank.textContent === '1' && b.rank.classList.contains('rank-1') && a.rank.textContent === '2' && a.rank.classList.contains('rank-2')
+                && c.rank.textContent === '3' && c.rank.classList.contains('rank-3'), `${b.rank.textContent}/${a.rank.textContent}/${c.rank.textContent}`)
+            check('DN 点数の棒（いちばん多い配信者を 100%）', b.meter.style.width === '100%' && a.meter.style.width === '56%' && c.meter.style.width === '11%',
+                `${b.meter.style.width} / ${a.meter.style.width} / ${c.meter.style.width}`)
+            const aImg = a.avatar.children[0]
+            check('DN アイコン（無い時は頭文字）', aImg && aImg.tag === 'img' && aImg.src === 'https://img.example/1.jpg'
+                && b.avatar.children[0] && b.avatar.children[0].textContent === 'B', `${aImg && aImg.tag} / ${b.avatar.children[0] && b.avatar.children[0].textContent}`)
+            aImg.fire('error')
+            check('DN アイコンが読めなければ頭文字に替える', a.avatar.children[0] && a.avatar.children[0].className === 'avatar-initial' && a.avatar.children[0].textContent === 'エ')
+            check('DN 上のまとめ（配信者の数・点数の合計・いちばん見ている配信者）',
+                statCount.textContent === '3' && statTotal.textContent === '15' && statTopName.textContent === 'bee'
+                && statTopAvatar.children[0] && statTopAvatar.children[0].textContent === 'B',
+                `${statCount.textContent} / ${statTotal.textContent} / ${statTopName.textContent}`)
+            check('DN サービスごとの数（絞り込みのボタン）',
+                sf.children[0].children[0].textContent === '3' && sf.children[1].children[0].textContent === '2' && sf.children[2].children[0].textContent === '1'
+                && sf.children[0].classList.contains('is-active'))
+            const trsBefore = tbody.children.slice()
+            // ⚠️ 偽の DOM ではフォーカスが外れる様子が出ないので、差し替えた回数で見る
+            let replaced = 0
+            const realReplace = tbody.replaceChildren.bind(tbody)
+            tbody.replaceChildren = (...n) => { replaced++; return realReplace(...n) }
+            for (let i = 0; i < 5; i++) { a.plus.fire('click'); await settle() }
+            check('DN ＋で1点ずつ増える', calls.filter((x) => x[0] === 'add' && x[1] === 'nico:1' && x[2] === 1).length === 5 && a.input.value === '10',
+                a.input.value)
+            check('DN 🔴 点数が変わっても並べ替えない（＋を押すたびに行が逃げない）・順位の数字と棒はその場で変わる',
+                page.visibleKeys().join(',') === 'kick:bee,nico:1,nico:ch2' && a.rank.textContent === '1' && b.rank.textContent === '2'
+                && a.meter.style.width === '100%' && b.meter.style.width === '90%', `${page.visibleKeys().join(',')} / 順位 ${a.rank.textContent}`)
+            check('DN 🔴 並びが同じなら行を差し替えない（差し替えると入力中の欄のフォーカスが外れる）',
+                replaced === 0 && tbody.children.length === trsBefore.length && tbody.children.every((tr, i) => tr === trsBefore[i]), `差し替え ${replaced} 回`)
+            c.minus.fire('click')
+            await settle()
+            check('DN −は1点で止まる（押せない印・押しても書かない）・disabled にしない（キーボードの選択が外れる）',
+                c.minus.getAttribute('aria-disabled') === 'true' && !c.minus.disabled && !calls.some((x) => x[0] === 'add' && x[1] === 'nico:ch2'))
+            check('DN 🔴 点数の欄は数字専用の欄にしない（↓キー・ホイールで数字が変わり、0 で消えていた）', a.input.type === 'text' && a.input.inputMode === 'numeric')
+            check('DN 読み上げでどの配信者のボタンか分かる', a.reset.getAttribute('aria-label') === 'エー の履歴を消す'
+                && a.minus.getAttribute('aria-label') === 'エー の点数を1点減らす' && a.input.getAttribute('aria-label') === 'エー の点数')
+            a.input.value = '25'
+            a.input.fire('input')
+            a.input.fire('change')
+            await settle()
+            check('DN 直接入力で直す（欄を離れた時）', calls.some((x) => x[0] === 'set' && x[1] === 'nico:1' && x[2] === 25) && a.input.value === '25')
+            const nSet = () => calls.filter((x) => x[0] === 'set').length
+            const n0 = nSet()
+            a.input.fire('keydown', { key: 'Enter' })
+            a.input.fire('change')
+            await settle()
+            check('DN 同じ値なら書かない（Enter と change で2回来る）', nSet() === n0, `${n0} → ${nSet()}`)
+            a.input.value = 'abc'
+            a.input.fire('input')
+            a.input.fire('change')
+            await settle()
+            check('DN 数字でなければ元に戻して書かない', a.input.value === '25' && nSet() === n0, a.input.value)
+            a.input.value = '30'
+            a.input.fire('input')
+            a.input.fire('keydown', { key: 'Enter' })
+            await settle()
+            check('DN Enter で確定する', calls.some((x) => x[0] === 'set' && x[2] === 30))
+            a.input.value = '123456789'
+            a.input.fire('input')
+            a.input.fire('change')
+            check('DN 上限を超えた値は上限にする・欄もその場で上限に直す', calls.some((x) => x[0] === 'set' && x[2] === 99999) && a.input.value === '99999', a.input.value)
+            await settle()
+            // 入力中は上書きしない
+            document.activeElement = b.input
+            b.input.value = '7'
+            data = data.map((e) => (e.key === 'kick:bee' ? { ...e, points: 11 } : e))
+            notify()
+            await settle()
+            check('DN 🔴 入力中の欄は上書きしない（別のタブの加点が来ても、打っている数字が消えない）', b.input.value === '7', b.input.value)
+            document.activeElement = null
+            notify()
+            await settle()
+            check('DN （空振り防止）入力を終えれば保存の値に戻る', b.input.value === '11', b.input.value)
+            b.input.fire('keydown', { key: 'Escape' })
+            // 🔴 打たずに Enter: 欄は古い数字のまま（選んでいる間は書き換えない）でも、確定しない（別のタブで増えた点を戻さない）
+            document.activeElement = b.input
+            data = data.map((e) => (e.key === 'kick:bee' ? { ...e, points: 12 } : e))
+            notify()
+            await settle()
+            const nBefore = nSet()
+            b.input.fire('keydown', { key: 'Enter' })
+            b.input.fire('change')
+            document.activeElement = null
+            await settle()
+            check('DN 🔴 打っていない欄で Enter を押しても確定しない（別のタブで増えた点を古い数字へ戻さない）', nSet() === nBefore && b.input.value === '12',
+                `${nBefore} → ${nSet()} / ${b.input.value}`)
+            failNext = true
+            a.input.value = '3'
+            a.input.fire('input')
+            a.input.fire('change')
+            await settle()
+            check('DN 書けなかった時は保存の値に戻す', a.input.value === '99999', a.input.value)
+            // 名前が後から入った（サイドバーに出た）→ 名前と頭文字が替わる
+            data = data.map((e) => (e.key === 'kick:bee' ? { ...e, name: 'ビー' } : e))
+            notify()
+            await settle()
+            check('DN 名前が後から入ると、名前と頭文字が替わる', b.link.textContent === 'ビー' && b.idEl.textContent === 'bee'
+                && b.avatar.children[0] && b.avatar.children[0].textContent === 'ビ' && !rowOf('kick:bee').classList.contains('no-name'))
+            // サービスで絞り込む
+            sf.fire('click', { target: sf.children[2] })
+            check('DN サービスで絞り込む（Kick）・選んでいる印（aria-pressed）', page.visibleKeys().join(',') === 'kick:bee' && count.textContent === '1 / 3人'
+                && sf.children[2].classList.contains('is-active') && !sf.children[0].classList.contains('is-active')
+                && sf.children[2].getAttribute('aria-pressed') === 'true' && sf.children[0].getAttribute('aria-pressed') === 'false', count.textContent)
+            sf.fire('click', { target: sf.children[0] })
+            check('DN 「すべて」に戻す', page.visibleKeys().length === 3)
+            // リセット（1件）・確認への切り替えは押したその場で起きる（待たずに見る）
+            c.reset.fire('click')
+            check('DN 🔴 リセットの1回目では消えない（確認の文言・目立つ）',
+                !calls.some((x) => x[0] === 'remove') && c.reset.textContent === '本当に消す' && c.reset.classList.contains('is-armed'),
+                `${c.reset.textContent} / ${c.reset.className}`)
+            await nap(500)
+            check('DN 放っておくと確認が戻る', c.reset.textContent === 'リセット' && !c.reset.classList.contains('is-armed'))
+            c.reset.fire('click')
+            c.reset.fire('click')
+            await settle()
+            check('DN 2回目で消え、行も消える', calls.some((x) => x[0] === 'remove' && x[1] === 'nico:ch2') && !rowOf('nico:ch2'))
+            a.input.value = '0'
+            a.input.fire('input')
+            a.input.fire('change')
+            await settle()
+            check('DN 0 を打つとその配信者の履歴を消す', calls.some((x) => x[0] === 'set' && x[1] === 'nico:1' && x[2] === 0) && !rowOf('nico:1'))
+            // 入力中に別のタブで配信者が増えた
+            document.activeElement = b.input
+            b.input.value = '8'
+            b.input.fire('input')
+            const replacedBefore = replaced
+            data.push({ key: 'nico:new', service: 'nico', id: 'new', name: 'ニュー', icon: '', points: 50, lastAt: NOW - 1000, pageUrl: '' })
+            notify()
+            await settle()
+            check('DN 🔴 入力中に配信者が増えても行を差し替えない（新しい行は末尾・打っている数字は残る）',
+                replaced === replacedBefore && page.visibleKeys().join(',') === 'kick:bee,nico:new' && b.input.value === '8',
+                `差し替え ${replaced - replacedBefore} 回 / ${page.visibleKeys().join(',')} / ${b.input.value}`)
+            b.input.fire('keydown', { key: 'Escape' })
+            document.activeElement = null
+            b.input.fire('blur')
+            await nap(5)
+            await settle()
+            check('DN 配信者が増えたら並べ直して出す（入力中なら欄を離れた後）', page.visibleKeys()[0] === 'nico:new', page.visibleKeys().join(','))
+            check('DN ページが分からない配信者はリンクにしない', !partsOf(rowOf('nico:new')).link.href && !partsOf(rowOf('nico:new')).avatar.href)
+            sortEl.value = 'recent'
+            sortEl.fire('change')
+            check('DN 並びを選び直すと並べ替える（最後に見た順）', page.visibleKeys().join(',') === 'nico:new,kick:bee', page.visibleKeys().join(','))
+            filter.value = 'ニュ'
+            filter.fire('input')
+            check('DN 絞り込み（名前・ID）と件数', page.visibleKeys().join(',') === 'nico:new' && count.textContent === '1 / 2人', count.textContent)
+            filter.value = 'zzz'
+            filter.fire('input')
+            check('DN 一致しない時は知らせる', page.visibleKeys().length === 0 && noMatch.hidden === false)
+            filter.value = ''
+            filter.fire('input')
+            all.fire('click')
+            check('DN 🔴 全部リセットの1回目では消えない（何人ぶんか出す・目立つ）',
+                !calls.some((x) => x[0] === 'clear') && all.textContent === '本当に消す（2人ぶん）' && all.classList.contains('is-armed'), all.textContent)
+            all.fire('click')
+            await settle()
+            check('DN 2回目で全部消える・空の知らせ（一覧と絞り込みは隠す）', calls.some((x) => x[0] === 'clear') && empty.hidden === false
+                && list.hidden === true && toolbar.hidden === true && all.textContent === '消しました' && statCount.textContent === '0', all.textContent)
+            await nap(500)
+            all.fire('click')
+            check('DN 履歴が無い時の全部リセットは「履歴はまだありません」（消しに行かない）',
+                all.textContent === '履歴はまだありません' && calls.filter((x) => x[0] === 'clear').length === 1, all.textContent)
+            // 消せなかった時は「消せませんでした」
+            data = [{ key: 'nico:9', service: 'nico', id: '9', name: 'ナイン', icon: '', points: 3, lastAt: NOW, pageUrl: '' }]
+            await page.refresh(true)
+            await nap(450)
+            clearFails = true
+            all.fire('click')
+            all.fire('click')
+            await settle()
+            clearFails = false
+            check('DN 🔴 全部リセットが消せなかった時は「消せませんでした」（以前は失敗しても「消しました」）', all.textContent === '消せませんでした' && data.length === 1, all.textContent)
+        } finally {
+            dom.restore()
+        }
+    }
+
+    // --- ②b 名前とアイコンをニコ生に問い合わせる（ownerLookup.js・一覧を開いた時に自動・2026-12-20 利用者「自動にしてください」） ---
+    {
+        const ol = await import('../src/services/ownerLookup.js')
+        // 実物の応答の形（2026-12-20 に取った・要る所だけ）
+        const userRes = { meta: { status: 200 }, data: { programsList: [{
+            programProvider: { type: 'COMMUNITY', name: 'うちゃん', programProviderId: { value: '128121142' },
+                icons: { uri150x150: 'https://img.nicoprofile.nimg.jp/usericon/12812/128121142.jpg?1713596703', uri50x50: 'https://img.nicoprofile.nimg.jp/usericon/s/12812/128121142.jpg?1713596703' } },
+            socialGroup: { socialGroupId: 'co0', name: '削除されたコミュニティ', thumbnail: 'https://secure-dcdn.cdn.nimg.jp/comch/community-icon/128x128/404.jpg' },
+        }] } }
+        const chRes = { meta: { status: 200 }, data: { programsList: [{
+            programProvider: { type: 'CHANNEL', name: '株式会社ドワンゴ' },
+            socialGroup: { socialGroupId: 'ch2646439', name: 'テレビ朝日（ニコニコ実況）', thumbnail: 'https://secure-dcdn.cdn.nimg.jp/comch/channel-icon/128x128/ch2646439.jpg?1700103630' },
+        }] } }
+        const emptyRes = { meta: { status: 200 }, data: { programsList: [] } }
+        const tu = ol.lookupTargetOf('nico:128121142')
+        const tc = ol.lookupTargetOf('nico:ch2646439')
+        check('DN 問い合わせる配信者（ニコ生の素人・チャンネルだけ。Kick・形の違う ID は問い合わせない）',
+            tu && tu.providerType === 'user' && tu.providerId === '128121142' && tc && tc.providerType === 'channel' && tc.providerId === 'ch2646439'
+            && ol.lookupTargetOf('kick:xqc') === null && ol.lookupTargetOf('nico:co0') === null && ol.lookupTargetOf('nico:') === null)
+        const u = ol.readOwnerFromBroadcastHistory(userRes, tu)
+        const c = ol.readOwnerFromBroadcastHistory(chRes, tc)
+        check('DN 🔴 応答の読み方: 素人は programProvider の名前とアイコン・チャンネルは socialGroup の名前とアイコン（programProvider は運営会社）',
+            u.kind === 'ok' && u.name === 'うちゃん' && u.icon === 'https://img.nicoprofile.nimg.jp/usericon/12812/128121142.jpg?1713596703'
+            && c.kind === 'ok' && c.name === 'テレビ朝日（ニコニコ実況）' && c.icon === 'https://secure-dcdn.cdn.nimg.jp/comch/channel-icon/128x128/ch2646439.jpg?1700103630',
+            `${JSON.stringify(u)} / ${JSON.stringify(c)}`)
+        const kinds = [
+            ol.readOwnerFromBroadcastHistory(userRes, ol.lookupTargetOf('nico:5')).kind,
+            ol.readOwnerFromBroadcastHistory(chRes, ol.lookupTargetOf('nico:ch1')).kind,
+            ol.readOwnerFromBroadcastHistory(emptyRes, tu).kind,
+            ol.readOwnerFromBroadcastHistory(null, tu).kind,
+            ol.readOwnerFromBroadcastHistory({ meta: { status: 500 }, data: { programsList: [] } }, tu).kind,
+            ol.readOwnerFromBroadcastHistory({ meta: { status: 200 }, data: { list: [] } }, tu).kind,
+            ol.readOwnerFromBroadcastHistory({ meta: { status: 200 }, data: { programsList: [{ programProvider: { programProviderId: { value: '128121142' } } }] } }, tu).kind,
+        ]
+        check('DN 🔴 「配信が無い」と「形が思っていたのと違う」を分ける（ID 不一致・meta.status・項目名の変化・名前もアイコンも無い＝形の変化）',
+            kinds.join(',') === 'shape,shape,none,shape,shape,shape,shape', kinds.join(','))
+        const asked = []
+        const fakeFetch = (body, status = 200) => async (url, init) => { asked.push({ url, init }); return { ok: status === 200, status, json: async () => body } }
+        const r1 = await ol.lookupOwner('nico:128121142', fakeFetch(userRes))
+        const { userBroadcastHistoryAPI } = await import('../src/config/constants.js')
+        check('DN 🔴 問い合わせはログインの情報を送らない（credentials: omit）・送るのは配信者の ID だけ',
+            r1.ok === true && r1.name === 'うちゃん' && asked[0].init && asked[0].init.credentials === 'omit' && !!asked[0].init.signal
+            && asked[0].url === userBroadcastHistoryAPI + '?providerId=128121142&providerType=user&isIncludeNonPublic=false&offset=0&limit=1&withTotalCount=false',
+            asked[0] && asked[0].url)
+        const r2 = await ol.lookupOwner('nico:999', fakeFetch(emptyRes))
+        const r3 = await ol.lookupOwner('nico:999', fakeFetch(null, 503))
+        const r4 = await ol.lookupOwner('nico:999', async () => { throw new Error('offline') })
+        const r5 = await ol.lookupOwner('kick:xqc', fakeFetch(userRes))
+        const r6 = await ol.lookupOwner('nico:999', fakeFetch({ meta: { status: 200 }, data: {} }))
+        // ⚠️ 返らない応答。時間切れが壊れていても検査ごと止まらないよう、こちらでも待ちに期限を付ける
+        const r7 = await Promise.race([ol.lookupOwner('nico:999', () => new Promise(() => {}), 30), nap(500).then(() => ({ ok: false, reason: '返らない' }))])
+        check('DN 取れなかった理由を分ける（配信が無い・応答の失敗・通信の失敗・問い合わせない配信者・形の変化・時間切れ）',
+            r2.ok === false && r2.reason === 'none' && r3.reason === 'http' && r4.reason === 'network' && r5.reason === 'unsupported'
+            && r6.reason === 'shape' && r7.reason === 'network', [r2, r3, r4, r5, r6, r7].map((r) => r.reason).join(','))
+
+        // 書く（watchHistory.js の saveOwners）
+        const savedChrome = globalThis.chrome
+        const store = {
+            watchCounts: { 'nico:1': { points: 3, lastAt: 1 }, 'nico:2': { points: 2, lastAt: 2 }, 'nico:3': { points: 1, lastAt: 3 } },
+            watchOwners: { 'nico:2': { name: '前の名前', icon: 'https://img.example/2.jpg' } },
+        }
+        globalThis.chrome = {
+            runtime: { id: 'dn-lookup', lastError: null, getURL: (p) => p },
+            storage: { local: {
+                get: async (k) => (typeof k === 'string' && k in store ? { [k]: JSON.parse(JSON.stringify(store[k])) } : {}),
+                set: async (o) => { for (const [k, v] of Object.entries(o)) store[k] = JSON.parse(JSON.stringify(v)) },
+                remove: async (k) => { delete store[k] },
+            }, onChanged: { addListener: () => {} } },
+        }
+        try {
+            const whL = await import('../src/services/watchHistory.js')
+            await whL.saveOwners([
+                ['nico:1', { name: 'いち', icon: 'https://img.example/1.jpg', lookedUpAt: 1000 }],
+                ['nico:2', { name: '', icon: '', lookedUpAt: 2000 }],
+                ['nico:notin', { name: '居ない人', icon: '', lookedUpAt: 3000 }],
+                ['nico:3', { name: '', icon: '', lookedUpAt: 4000 }], // 配信が無い（名前もアイコンも無い・印だけ）
+            ])
+            check('DN 🔴 問い合わせた結果を書く: 取れた分・取れなかった印（lookedUpAt）・空の値では上書きしない・履歴に無い配信者は書かない',
+                store.watchOwners['nico:1'].name === 'いち' && store.watchOwners['nico:1'].lookedUpAt === 1000
+                && store.watchOwners['nico:2'].name === '前の名前' && store.watchOwners['nico:2'].icon === 'https://img.example/2.jpg'
+                && store.watchOwners['nico:2'].lookedUpAt === 2000 && !('nico:notin' in store.watchOwners), JSON.stringify(store.watchOwners))
+            const ents = whL.watchHistoryEntriesFrom(store.watchCounts, store.watchOwners)
+            check('DN 一覧の行に問い合わせた時刻を持たせる（しばらく問い合わせないため）・名前もアイコンも無い配信者の印も残す',
+                ents.find((e) => e.key === 'nico:2').lookedUpAt === 2000 && ents.find((e) => e.key === 'nico:1').name === 'いち'
+                && ents.find((e) => e.key === 'nico:3').lookedUpAt === 4000, JSON.stringify(ents.find((e) => e.key === 'nico:3')))
+        } finally {
+            globalThis.chrome = savedChrome
+        }
+
+        // 一覧の画面: 開いた時に自動で問い合わせる
+        const { installMockDom } = await import('./mock-dom.mjs')
+        const hp = await import('../src/ui/historyPage.js')
+        const dom = installMockDom()
+        try {
+            const mk = (tag, id) => { const e = document.createElement(tag); e.id = id; dom.root.appendChild(e); return e }
+            for (const [tag, id] of [['li', 'lead'], ['div', 'toolbar'], ['div', 'list'], ['div', 'rows'], ['div', 'empty'], ['p', 'no_match'], ['span', 'count']]) mk(tag, id)
+            const status = mk('p', 'fill_status')
+            status.hidden = true
+            const NOW = Date.parse('2026-12-20T12:00:00')
+            const DAY = 86400e3
+            let data = [
+                { key: 'nico:10', service: 'nico', id: '10', name: '', icon: '', lookedUpAt: 0, points: 9, lastAt: NOW, pageUrl: '' },
+                { key: 'nico:ch20', service: 'nico', id: 'ch20', name: '名前あり', icon: '', lookedUpAt: 0, points: 8, lastAt: NOW, pageUrl: '' },
+                { key: 'nico:30', service: 'nico', id: '30', name: '', icon: '', lookedUpAt: NOW - 2 * DAY, points: 7, lastAt: NOW, pageUrl: '' },
+                { key: 'nico:40', service: 'nico', id: '40', name: '', icon: '', lookedUpAt: NOW - 40 * DAY, points: 6, lastAt: NOW, pageUrl: '' },
+                { key: 'nico:50', service: 'nico', id: '50', name: 'そろい', icon: 'https://img.example/50.jpg', lookedUpAt: 0, points: 5, lastAt: NOW, pageUrl: '' },
+                { key: 'kick:xqc', service: 'kick', id: 'xqc', name: '', icon: '', lookedUpAt: 0, points: 4, lastAt: NOW, pageUrl: '' },
+                { key: 'nico:60', service: 'nico', id: '60', name: '', icon: '', lookedUpAt: 0, points: 3, lastAt: NOW, pageUrl: '' },
+            ]
+            const lookups = []
+            const saves = []
+            let notify = null
+            const answers = {
+                'nico:10': { ok: true, name: 'じゅう', icon: 'https://img.example/10.jpg' },
+                'nico:ch20': { ok: true, name: 'ちゃんねる', icon: 'https://img.example/ch20.jpg' },
+                'nico:40': { ok: false, reason: 'none' },
+                'nico:60': { ok: false, reason: 'network' },
+            }
+            let inFlight = 0
+            let maxInFlight = 0
+            const page = hp.createHistoryPage({
+                doc: document,
+                read: async () => data.map((e) => ({ ...e })),
+                subscribe: (cb) => { notify = cb },
+                setPoints: async () => true, addPoints: async () => true, remove: async () => true, clearAll: async () => {},
+                rules: { intervalMin: 6, maxPerVisit: 10, maxPoints: 99999, lookupRetryMs: 30 * DAY },
+                now: () => NOW,
+                relativeTickMs: 0,
+                lookupDelayMs: 0,
+                statusHideMs: 0,
+                canLookup: (key) => /^nico:(ch)?\d+$/.test(key),
+                lookupOwner: async (key) => {
+                    inFlight++
+                    maxInFlight = Math.max(maxInFlight, inFlight)
+                    lookups.push(key)
+                    await nap(1)
+                    inFlight--
+                    return answers[key] || { ok: false, reason: 'http' }
+                },
+                saveOwners: async (list) => {
+                    saves.push(...list)
+                    data = data.map((e) => {
+                        const hit = list.find(([k]) => k === e.key)
+                        if (!hit) return e
+                        const v = hit[1]
+                        return { ...e, name: v.name || e.name, icon: v.icon || e.icon, lookedUpAt: Math.max(e.lookedUpAt, v.lookedUpAt || 0) }
+                    })
+                    if (notify) notify()
+                },
+            })
+            await page.start()
+            const t0 = Date.now()
+            while (!/取得しました/.test(status.textContent) && Date.now() - t0 < 3000) await nap(5)
+            await settle()
+            check('DN 🔴 開いた時に、名前かアイコンが無いニコ生の配信者だけ問い合わせる（そろっている・Kick・しばらく前に取れなかった配信者は除く）',
+                lookups.join(',') === 'nico:10,nico:ch20,nico:40,nico:60', lookups.join(','))
+            check('DN 1人ずつ問い合わせる（同時に投げない）', maxInFlight === 1, `同時 ${maxInFlight}`)
+            const savedKeys = saves.map(([k]) => k).join(',')
+            check('DN 取れた分と「配信が無い」の印を書き、その時だけの失敗（通信）は書かない（次に開いた時にまた問い合わせる）',
+                savedKeys === 'nico:10,nico:ch20,nico:40' && saves.find(([k]) => k === 'nico:40')[1].lookedUpAt === NOW
+                && saves.find(([k]) => k === 'nico:10')[1].name === 'じゅう', savedKeys)
+            const rowOf = (key) => dom.getById('rows').children.find((tr) => tr.getAttribute('data-key') === key)
+            check('DN 書いた結果は画面に入る（保存の変化から）',
+                rowOf('nico:10').querySelector('.owner-name').textContent === 'じゅう' && rowOf('nico:ch20').querySelector('.avatar').children[0].tag === 'img')
+            check('DN 進み具合と結果を知らせる', status.hidden === false && status.textContent === '名前とアイコンを取得しました（2人・取得できなかった配信者 2人）',
+                status.textContent)
+            lookups.length = 0
+            await page.fillMissingOwners()
+            check('DN もう一度開いても、取れた配信者・取れなかった配信者（配信が無い）は問い合わせない（その時だけの失敗は問い合わせ直す）',
+                lookups.join(',') === 'nico:60', lookups.join(','))
+            check('DN 取得中は読み上げを控えさせ、終われば戻す（aria-busy）', status.getAttribute('aria-busy') === 'false')
+
+            // 🔴 問い合わせられない状態が続けば止める（開くたびに全員へ問い合わせ続けない）・途中で消した配信者には問い合わせない・名前順は取れた後に並べ直す
+            const mkData = (n) => Array.from({ length: n }, (_, i) => ({ key: 'nico:' + (100 + i), service: 'nico', id: String(100 + i), name: '', icon: '', lookedUpAt: 0, points: 10 - i, lastAt: NOW, pageUrl: '' }))
+            const runPage = async (rows, lookupImpl, opts = {}) => {
+                let d = rows
+                let nf = null
+                const asked2 = []
+                const p = hp.createHistoryPage({
+                    doc: document,
+                    read: async () => d.map((e) => ({ ...e })),
+                    subscribe: (cb) => { nf = cb },
+                    setPoints: async () => true, addPoints: async () => true, remove: async () => true, clearAll: async () => true,
+                    rules: { intervalMin: 6, maxPerVisit: 10, maxPoints: 99999, lookupRetryMs: 30 * DAY },
+                    now: () => NOW, relativeTickMs: 0, lookupDelayMs: 0, statusHideMs: 0,
+                    canLookup: () => true,
+                    lookupOwner: async (key) => { asked2.push(key); await nap(1); return lookupImpl(key, { drop: (k) => { d = d.filter((e) => e.key !== k); if (nf) nf() } }) },
+                    saveOwners: async (list) => {
+                        d = d.map((e) => { const hit = list.find(([k]) => k === e.key); return hit ? { ...e, name: hit[1].name || e.name, icon: hit[1].icon || e.icon, lookedUpAt: hit[1].lookedUpAt || e.lookedUpAt } : e })
+                        if (nf) nf()
+                    },
+                })
+                status.textContent = ''
+                await p.start()
+                if (opts.afterStart) opts.afterStart()
+                const t1 = Date.now()
+                while (!/取得し|取得でき/.test(status.textContent) && Date.now() - t1 < 3000) await nap(5)
+                await settle()
+                return { asked: asked2, text: status.textContent, page: p }
+            }
+            const stop = await runPage(mkData(6), () => ({ ok: false, reason: 'network' }))
+            check('DN 🔴 問い合わせられない状態が3回続いたら止める（開くたびに全員へ問い合わせ続けない）・そう知らせる',
+                stop.asked.length === 3 && stop.text === '名前とアイコンを取得できませんでした（ニコ生に問い合わせられませんでした）。次に開いた時にもう一度試します。',
+                `${stop.asked.length}人 / ${stop.text}`)
+            const none = await runPage(mkData(2), () => ({ ok: false, reason: 'none' }))
+            check('DN 1人も取れなかった時は「取得できませんでした」', none.text === '名前とアイコンを取得できませんでした（2人）', none.text)
+            const skip = await runPage(mkData(4), (key, ctl) => { if (key === 'nico:100') ctl.drop('nico:102'); return { ok: true, name: 'n' + key, icon: '' } })
+            check('DN 🔴 取得の途中で消した配信者には問い合わせない', skip.asked.join(',') === 'nico:100,nico:101,nico:103', skip.asked.join(','))
+            const names = { 'nico:100': 'さ', 'nico:101': 'あ', 'nico:102': 'か' }
+            const sortSel = mk('select', 'sort')
+            const byName = await runPage(mkData(3), (key) => ({ ok: true, name: names[key], icon: '' }), {
+                afterStart: () => { sortSel.value = 'name'; sortSel.fire('change') },
+            })
+            await nap(10)
+            await settle()
+            check('DN 名前順にしていたら、名前が入った後に並べ直す', byName.page.visibleKeys().join(',') === 'nico:101,nico:102,nico:100', byName.page.visibleKeys().join(','))
+        } finally {
+            dom.restore()
+        }
+    }
+
+    // --- ③ つながり（画面・ビルド・SW・設定のボタン・視聴ページ） ---
+    const html = rdApp('static/history.html')
+    const ids = ['lead', 'toolbar', 'filter', 'service_filter', 'sort', 'count', 'list', 'rows', 'empty', 'no_match', 'reset_all',
+        'stat_count', 'stat_total', 'stat_top_name', 'stat_top_avatar', 'fill_status']
+    const { HISTORY_SORTS, HISTORY_SERVICES } = await import('../src/ui/historyPage.js')
+    check('DN 画面に部品がそろっている（history.html・並びの選択肢は HISTORY_SORTS）',
+        ids.every((id) => html.includes(`id="${id}"`)) && HISTORY_SORTS.every((v) => html.includes(`<option value="${v}">`))
+        && HISTORY_SERVICES.every((v) => html.includes(`data-service="${v}"`)) && (html.match(/class="seg-count"/g) || []).length === HISTORY_SERVICES.length
+        && html.includes('<script src="history.js"></script>') && html.includes('<link rel="stylesheet" href="history.css">'),
+        ids.filter((id) => !html.includes(`id="${id}"`)).join(',') || 'そろっている')
+    check('DN 画面の CSS は [hidden] を打ち消されない（display を当てた要素も隠れる）',
+        /\[hidden\]\s*\{\s*display:\s*none !important;/.test(rdApp('static/history.css')))
+    const pkg = JSON.parse(rdApp('package.json'))
+    const vh = rdApp('vite.history.config.js')
+    check('DN 🔴 ビルドで画面の JS を作る（3本目・history.js）',
+        /vite build --config vite\.history\.config\.js/.test(pkg.scripts.build) && /history: resolve\(__dirname, 'src\/historyPageMain\.js'\)/.test(vh)
+        && /emptyOutDir: false/.test(vh) && /entryFileNames: '\[name\]\.js'/.test(vh) && existsSync(new URL('../src/historyPageMain.js', import.meta.url)))
+    const main = stripComments(rdApp('src/historyPageMain.js'))
+    check('DN 🔴 画面の書き換えは watchHistory.js の関数・変化は履歴のキーだけ待つ',
+        /setPoints: setWatchPoints,/.test(main) && /addPoints: addWatchPoints,/.test(main) && /remove: removeWatchEntry,/.test(main)
+        && /clearAll: clearWatchHistory,/.test(main) && /read: readWatchHistoryEntries,/.test(main)
+        && /WATCH_HISTORY_STORAGE_KEYS\.some\(\(k\) => changes\[k\]\)/.test(main))
+    const sw = stripComments(rdApp('static/sw.js'))
+    check('DN 🔴 SW が一覧の画面を新しいタブで開く（watchHistory:open）',
+        /msg\.type === 'watchHistory:open'/.test(sw) && /url: chrome\.runtime\.getURL\('history\.html'\)/.test(sw) && /chrome\.tabs\.create\(opts\)/.test(sw))
+    const mainJs = stripComments(rdApp('src/main.js'))
+    check('DN 🔴 ニコ生の視聴ページは見た時に名前とアイコンも覚える（数えなかった時も・履歴にあれば）',
+        /const owner = currentOwnerOnNicoPage\(\)/.test(mainJs) && /await recordWatch\(owner\.key\)\s*\n\s*\}\s*\n\s*noteOwner\(owner\.key, owner\)/.test(mainJs)
+        && /startDwellPoints\(owner\.key\)/.test(mainJs))
+    const shell = rdApp('src/render/sidebar.js')
+    check('DN 設定の「履歴を見る」の説明文',
+        shell.includes('よく見る順で使う視聴履歴を、配信者ごとに見たり、点数を直したり、消したりできます（別のタブで開きます）。'))
+    {
+        const c2 = await import('../src/config/constants.js')
+        check('DN 🔴 一覧の画面は名前とアイコンを自動で問い合わせる（ownerLookup・間隔・しばらく問い合わせない期間）',
+            /lookupOwner: \(key\) => lookupOwner\(key\),/.test(main) && /canLookup: \(key\) => !!lookupTargetOf\(key\),/.test(main)
+            && /saveOwners,/.test(main) && /lookupDelayMs: ownerLookupDelayMs,/.test(main) && /lookupRetryMs: ownerLookupRetryMs,/.test(main)
+            && c2.userBroadcastHistoryAPI === 'https://live.nicovideo.jp/front/api/v2/user-broadcast-history'
+            && c2.ownerLookupDelayMs >= 300 && c2.ownerLookupRetryMs === 30 * 24 * 60 * 60 * 1000)
+        check('DN 🔴 説明文: 送らないのは点数・一覧を開くと履歴にある配信者の ID を問い合わせ、アイコンをニコ生と Kick から読み込む（「どの配信者を見たかは送らない」は言い過ぎだった）',
+            shell.includes('点数は端末の中にだけ保存していて、どこにも送信していません。一覧を開くと、名前とアイコンを出すために、履歴にある配信者の ID をニコ生に問い合わせ、アイコンの画像をニコ生と Kick から読み込みます。')
+            && html.includes('履歴にある配信者の ID をニコ生に問い合わせて取得します（ログインの情報は送りません）')
+            && html.includes('アイコンの画像は、ニコ生と Kick から読み込みます。')
+            && html.includes('点数は端末の中にだけ保存していて、どこにも送信していません。')
+            && !shell.includes('どの配信者をどれだけ見たかは端末の中にだけ保存していて') && !html.includes('配信者の ID だけを問い合わせ'))
+        check('DN 視聴ページで見ている配信者の名前とアイコンは待たずに書く（1秒以内に離れると書き漏れていた）',
+            /noteOwner\(owner\.key, owner\)\s*\n\s*flushOwners\(\)/.test(stripComments(rdApp('src/main.js'))))
+        check('DN 押せないボタンは disabled でなく印で薄くする（CSS）', /\.step\[aria-disabled="true"\]\s*\{[^}]*opacity/.test(rdApp('static/history.css')))
+        // フォロー中のチャンネル・公式番組のカードの名前はチャンネル名
+        {
+            const { mapApiProgramToInfo } = await import('../src/services/followPageSource.js')
+            const chInfo = mapApiProgramToInfo({ id: 'lv1', providerType: 'channel', title: 't', programProvider: { name: '株式会社ドワンゴ', icon: '', iconSmall: '' },
+                socialGroup: { id: 'ch1', name: 'NHKちゃんねる', thumbnailUrl: 'https://secure-dcdn.cdn.nimg.jp/comch/channel-icon/128x128/ch1.jpg' }, statistics: {}, beginAt: Date.now() })
+            const usInfo = mapApiProgramToInfo({ id: 'lv2', providerType: 'community', title: 't', programProvider: { id: '5', name: 'ユーザー', icon: 'https://img.nicoprofile.nimg.jp/usericon/0/5.jpg' },
+                statistics: {}, beginAt: Date.now() })
+            check('DN 🔴 フォロー中のチャンネル・公式番組のカードの名前はチャンネル名（運営会社にしない）・素人番組は配信者名',
+                chInfo && chInfo.contentOwner.name === 'NHKちゃんねる' && chInfo.contentOwner.id === 'ch1' && usInfo && usInfo.contentOwner.name === 'ユーザー',
+                `${chInfo && chInfo.contentOwner.name} / ${usInfo && usInfo.contentOwner.name}`)
+        }
+    }
+    const whSrc = stripComments(rdApp('src/services/watchHistory.js'))
+    check('DN 🔴 名前・アイコンだけの変化では並べ替え直さない（並びに関係しない）',
+        /if \(changes\[OWNERS_KEY\]\) owners = parseOwners\(changes\[OWNERS_KEY\]\.newValue\)\s*\n\s*if \(!changes\[STORE_KEY\]\) return/.test(whSrc))
 }
 
 /**
@@ -9336,6 +10114,10 @@ async function syncRender() {
         'optionsHandler.js .remove()',
         // ランキングの器の差し替え（ランキングの唯一の描画地点・doc/09 項目DM）。フォロー中の器には触らない
         'rankingTab.js .replaceChildren(',
+        // 視聴履歴の一覧の画面の表の行（拡張のページ history.html・doc/09 項目DN）。サイドバーのカードではない
+        'historyPage.js .replaceChildren(',
+        // 同じ画面で、入力中に消えた行だけ外す（行を差し替えると入力中の欄の選択が外れるため・doc/09 項目DN のレビュー 3）
+        'historyPage.js .remove()',
         // ランキングのカードの中の印（隠した理由・フォロー中）を外す。カードの増減ではない
         'rankingTab.js .remove()',
         'rankingTab.js .remove()',
@@ -9824,6 +10606,7 @@ if (real) {
     await rankingGroup()
     await taintedFrameNotFed()
     await watchPointsResetGroup()
+    await watchHistoryPageGroup()
     await elapsedTimeGroup()
     await cardSettingsGroup()
     await endedRecheckDoesNotRefetch()

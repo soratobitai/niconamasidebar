@@ -1,0 +1,674 @@
+/* ニコ生サイドバー — 視聴履歴の一覧（history.html・doc/09 項目DN）。
+   🔴 このファイルはバンドルされない（static/ から dist/ へコピー）。色の基本は options.css と同じ値（共有はしていない）。
+   順位の1〜3位の色はサイドバーのランキングの順位（main.css の .rank_badge）と同じ。 */
+
+:root {
+    --bg: #f3f4f7;
+    --card: #ffffff;
+    --fg: #1c1e21;
+    --muted: #6b7076;
+    --faint: #9aa0a6;
+    --border: #e3e6ea;
+    --accent: #2f7bd6;
+    --accent-soft: rgba(47, 123, 214, .12);
+    --ng: #c62f26;
+    --row-hover: #f6f8fb;
+    --meter-bg: #edf0f4;
+    --shadow: 0 1px 2px rgba(16, 24, 40, .06), 0 4px 16px rgba(16, 24, 40, .06);
+    --gold: #c99a06;
+    --silver: #8c8c8c;
+    --bronze: #a8622f;
+    --nico: #252525;
+    --kick: #2e9d3a;
+}
+
+@media (prefers-color-scheme: dark) {
+    :root {
+        --bg: #17191c;
+        --card: #222529;
+        --fg: #e8eaed;
+        --muted: #a0a6ad;
+        --faint: #7c8289;
+        --border: #34383d;
+        --accent: #6aa9f0;
+        --accent-soft: rgba(106, 169, 240, .16);
+        --ng: #f2837c;
+        --row-hover: #282c31;
+        --meter-bg: #2e3237;
+        --shadow: 0 1px 2px rgba(0, 0, 0, .3), 0 4px 16px rgba(0, 0, 0, .25);
+        --nico: #d9d9d9;
+        --kick: #5fd08a;
+    }
+}
+
+* {
+    box-sizing: border-box;
+}
+
+/* ⚠️ [hidden] の打ち消し。display を当てた要素は、UA の [hidden]{display:none} がクラス指定に負ける（doc/09 項目CW）。 */
+[hidden] {
+    display: none !important;
+}
+
+body {
+    margin: 0;
+    padding: 28px 20px 48px;
+    background: var(--bg);
+    color: var(--fg);
+    font-family: "Hiragino Kaku Gothic ProN", "Yu Gothic", Meiryo, system-ui, sans-serif;
+    font-size: 14px;
+    line-height: 1.6;
+}
+
+.page {
+    max-width: 880px;
+    margin: 0 auto;
+}
+
+/* ===== 上のまとめ ===== */
+.hero {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    box-shadow: var(--shadow);
+    padding: 22px 24px;
+    background-image: linear-gradient(120deg, var(--accent-soft), transparent 55%);
+}
+
+.hero-head h1 {
+    margin: 0;
+    font-size: 21px;
+    font-weight: 700;
+    letter-spacing: .02em;
+}
+
+.hero-sub {
+    margin: 4px 0 0;
+    color: var(--muted);
+    font-size: 13px;
+}
+
+.stats {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    margin-top: 18px;
+}
+
+.stat {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    min-width: 108px;
+    padding: 10px 14px;
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+}
+
+.stat-value {
+    font-size: 22px;
+    font-weight: 700;
+    line-height: 1.2;
+    font-variant-numeric: tabular-nums;
+}
+
+.stat-label {
+    color: var(--muted);
+    font-size: 12px;
+}
+
+.stat-top {
+    flex: 1 1 220px;
+    flex-direction: row;
+    justify-content: flex-start;
+    align-items: center;
+    gap: 12px;
+}
+
+.stat-top-text {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+}
+
+.stat-top-name {
+    font-size: 16px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+/* 名前とアイコンの取得の進み具合（上のまとめの下） */
+.fill-status {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 14px 0 0;
+    color: var(--muted);
+    font-size: 13px;
+}
+
+.fill-status.is-busy::before {
+    content: "";
+    width: 12px;
+    height: 12px;
+    flex: none;
+    border: 2px solid var(--accent-soft);
+    border-top-color: var(--accent);
+    border-radius: 50%;
+    animation: fill-spin .8s linear infinite;
+}
+
+@keyframes fill-spin {
+    to { transform: rotate(360deg); }
+}
+
+/* ===== 点数のしくみ ===== */
+.rules {
+    margin: 14px 2px 0;
+    color: var(--muted);
+    font-size: 13px;
+}
+
+.rules summary {
+    cursor: pointer;
+    width: fit-content;
+    color: var(--accent);
+}
+
+.rules ul {
+    margin: 8px 0 0;
+    padding-left: 1.4em;
+}
+
+.rules li + li {
+    margin-top: 2px;
+}
+
+/* ===== 絞り込みと並び（上に貼り付く） ===== */
+.toolbar {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    margin-top: 18px;
+    padding: 10px 0;
+    background: var(--bg);
+}
+
+.search {
+    flex: 1 1 220px;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 0 12px;
+    height: 36px;
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 18px;
+}
+
+.search:focus-within {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.search svg {
+    width: 16px;
+    height: 16px;
+    flex: none;
+    fill: none;
+    stroke: var(--faint);
+    stroke-width: 2;
+    stroke-linecap: round;
+}
+
+.search input {
+    flex: 1;
+    min-width: 0;
+    height: 100%;
+    border: 0;
+    outline: none;
+    background: transparent;
+    color: var(--fg);
+    font: inherit;
+    font-size: 13px;
+}
+
+.segmented {
+    display: inline-flex;
+    padding: 3px;
+    gap: 2px;
+    background: var(--meter-bg);
+    border-radius: 18px;
+}
+
+.segmented button {
+    font: inherit;
+    font-size: 13px;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 30px;
+    padding: 0 12px;
+    border: 0;
+    border-radius: 15px;
+    background: transparent;
+    color: var(--muted);
+    cursor: pointer;
+}
+
+.segmented button.is-active {
+    background: var(--card);
+    color: var(--fg);
+    font-weight: 600;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, .12);
+}
+
+.seg-count {
+    font-size: 11px;
+    color: var(--faint);
+    font-variant-numeric: tabular-nums;
+}
+
+#sort {
+    font: inherit;
+    font-size: 13px;
+    height: 36px;
+    padding: 0 10px;
+    border: 1px solid var(--border);
+    border-radius: 18px;
+    background: var(--card);
+    color: var(--fg);
+}
+
+.count {
+    margin-left: auto;
+    color: var(--muted);
+    font-size: 13px;
+    font-variant-numeric: tabular-nums;
+}
+
+/* ===== 一覧 =====
+   列: 順位 | アイコン | 名前と棒 | 最後に見た | 点数 | リセット（見出しは アイコン＋名前 を1つにまとめる） */
+.list {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    box-shadow: var(--shadow);
+    overflow: hidden;
+}
+
+.list-head,
+.row {
+    display: grid;
+    grid-template-columns: 40px 44px minmax(0, 1fr) 96px 156px 92px;
+    align-items: center;
+    column-gap: 12px;
+    padding: 0 16px;
+}
+
+.list-head {
+    height: 36px;
+    color: var(--faint);
+    font-size: 12px;
+    border-bottom: 1px solid var(--border);
+}
+
+.list-head .h-rank {
+    text-align: center;
+}
+
+.list-head .h-who {
+    grid-column: 2 / 4;
+}
+
+.list-head .h-points {
+    text-align: center;
+}
+
+.row {
+    min-height: 64px;
+    padding-top: 10px;
+    padding-bottom: 10px;
+    border-bottom: 1px solid var(--border);
+    transition: background-color .15s;
+}
+
+.row:last-child {
+    border-bottom: 0;
+}
+
+.row:hover {
+    background: var(--row-hover);
+}
+
+/* 順位（1〜3位は色付き） */
+.rank {
+    justify-self: center;
+    min-width: 26px;
+    height: 26px;
+    padding: 0 6px;
+    display: grid;
+    place-items: center;
+    border-radius: 13px;
+    color: var(--muted);
+    font-weight: 700;
+    font-size: 13px;
+    font-variant-numeric: tabular-nums;
+}
+
+.rank-1,
+.rank-2,
+.rank-3 {
+    color: #fff;
+    font-size: 14px;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, .25);
+}
+
+.rank-1 { background: var(--gold); }
+.rank-2 { background: var(--silver); }
+.rank-3 { background: var(--bronze); }
+
+/* アイコン（無い時は配信者ごとの色の頭文字） */
+.avatar {
+    --avatar-hue: 210;
+    width: 44px;
+    height: 44px;
+    border-radius: 50%;
+    overflow: hidden;
+    display: grid;
+    place-items: center;
+    flex: none;
+    background: hsl(var(--avatar-hue) 55% 52%);
+    text-decoration: none;
+}
+
+.avatar-sm {
+    width: 40px;
+    height: 40px;
+}
+
+.avatar-img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+    background: var(--meter-bg);
+}
+
+.avatar-initial {
+    color: #fff;
+    font-weight: 700;
+    font-size: 18px;
+}
+
+.info {
+    min-width: 0;
+}
+
+.info-top {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    min-width: 0;
+}
+
+.owner-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--fg);
+    font-weight: 700;
+    font-size: 15px;
+    text-decoration: none;
+}
+
+.owner-name[href]:hover {
+    color: var(--accent);
+    text-decoration: underline;
+}
+
+/* 名前が分からない配信者（ID が名前の場所に出ている） */
+.no-name .owner-name {
+    font-weight: 500;
+    color: var(--muted);
+}
+
+.service {
+    flex: none;
+    padding: 0 7px;
+    font-size: 11px;
+    line-height: 18px;
+    border-radius: 9px;
+    border: 1px solid currentColor;
+    color: var(--muted);
+}
+
+.service-nico { color: var(--nico); }
+.service-kick { color: var(--kick); }
+
+.owner-id {
+    flex: none;
+    color: var(--faint);
+    font-size: 12px;
+}
+
+/* 点数の棒（いちばん多い配信者を 100%） */
+.meter {
+    height: 6px;
+    margin-top: 8px;
+    border-radius: 3px;
+    background: var(--meter-bg);
+    overflow: hidden;
+}
+
+.meter-fill {
+    height: 100%;
+    width: 0;
+    border-radius: 3px;
+    background: linear-gradient(90deg, var(--accent), color-mix(in srgb, var(--accent) 55%, #8f6bff));
+    transition: width .25s ease;
+}
+
+.rank-1 ~ .info .meter-fill { background: linear-gradient(90deg, #e0b32a, var(--gold)); }
+
+.last {
+    color: var(--muted);
+    font-size: 13px;
+    white-space: nowrap;
+    cursor: default;
+}
+
+/* 点数（−・入力・＋を1つのつまみに） */
+.points-ctl {
+    justify-self: center;
+    display: inline-flex;
+    align-items: stretch;
+    height: 32px;
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    overflow: hidden;
+    background: var(--card);
+}
+
+.points-ctl:focus-within {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.step {
+    width: 32px;
+    border: 0;
+    background: transparent;
+    color: var(--fg);
+    font: inherit;
+    font-size: 15px;
+    cursor: pointer;
+}
+
+.step:hover:not(:disabled) {
+    background: var(--accent-soft);
+    color: var(--accent);
+}
+
+/* 押せない時（1点・上限）。⚠️ disabled にしない（押せなくなった瞬間にキーボードの選択がページの先頭へ外れる）。押しても何もしない（historyPage.js） */
+.step[aria-disabled="true"] {
+    opacity: .3;
+    cursor: default;
+}
+
+.points-input {
+    width: 64px;
+    border: 0;
+    border-left: 1px solid var(--border);
+    border-right: 1px solid var(--border);
+    background: transparent;
+    color: var(--fg);
+    font: inherit;
+    font-weight: 700;
+    font-size: 15px;
+    text-align: center;
+    font-variant-numeric: tabular-nums;
+    outline: none;
+}
+
+.reset {
+    justify-self: end;
+    font: inherit;
+    font-size: 12px;
+    height: 28px;
+    padding: 0 12px;
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    background: transparent;
+    color: var(--muted);
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+.reset:hover {
+    border-color: var(--ng);
+    color: var(--ng);
+}
+
+/* 確認中（2段階の1回目を押した後）だけ目立たせる。押し間違いに気付けるように（項目CW と同じ考え方）。 */
+.reset.is-armed,
+.danger.is-armed {
+    color: #fff;
+    background: var(--ng);
+    border-color: var(--ng);
+    font-weight: 700;
+}
+
+/* ===== 空・一致なし ===== */
+.empty {
+    margin-top: 18px;
+    padding: 40px 20px;
+    text-align: center;
+    background: var(--card);
+    border: 1px dashed var(--border);
+    border-radius: 14px;
+}
+
+.empty svg {
+    width: 40px;
+    height: 40px;
+    fill: none;
+    stroke: var(--faint);
+    stroke-width: 1.6;
+    stroke-linecap: round;
+}
+
+.empty-title {
+    margin: 8px 0 2px;
+    font-weight: 700;
+}
+
+.empty-text {
+    margin: 0;
+    color: var(--muted);
+    font-size: 13px;
+}
+
+.no-match {
+    margin: 18px 0 0;
+    text-align: center;
+    color: var(--muted);
+}
+
+/* ===== まとめて消す（取り消せない操作は一番下に分けて置く） ===== */
+.danger-zone {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    margin-top: 32px;
+    padding: 16px 20px;
+    border: 1px solid color-mix(in srgb, var(--ng) 35%, var(--border));
+    border-radius: 14px;
+    background: color-mix(in srgb, var(--ng) 4%, var(--card));
+}
+
+.danger-text h2 {
+    margin: 0;
+    font-size: 14px;
+    font-weight: 700;
+}
+
+.danger-text p {
+    margin: 2px 0 0;
+    color: var(--muted);
+    font-size: 13px;
+}
+
+.danger {
+    flex: none;
+    font: inherit;
+    font-size: 13px;
+    height: 34px;
+    padding: 0 16px;
+    border: 1px solid var(--ng);
+    border-radius: 17px;
+    background: transparent;
+    color: var(--ng);
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.danger:hover {
+    background: color-mix(in srgb, var(--ng) 10%, transparent);
+}
+
+/* ===== 幅が狭い時（ウィンドウを細くした時）: 名前の下に「最後に見た・点数・リセット」 ===== */
+@media (max-width: 680px) {
+    .list-head {
+        display: none;
+    }
+
+    .row {
+        grid-template-columns: 32px 44px minmax(0, 1fr) auto auto;
+        grid-template-areas:
+            "rank avatar info info info"
+            ". . last ctl reset";
+        row-gap: 8px;
+    }
+
+    .rank { grid-area: rank; }
+    .avatar { grid-area: avatar; }
+    .info { grid-area: info; }
+    .last { grid-area: last; }
+    .points-ctl { grid-area: ctl; justify-self: end; }
+    .reset { grid-area: reset; }
+
+    .danger-zone {
+        flex-direction: column;
+        align-items: stretch;
+    }
+}

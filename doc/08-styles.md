@@ -70,6 +70,7 @@
 | `.opt-segment-4`（自動更新間隔の4択のみ） | 4つ横並びは狭いサイドバー幅に入らないため、この1つだけ **grid**（`repeat(auto-fit, minmax(56px,1fr))`）にする。flex のまま折り返すと**最終行の1個だけが全幅に伸びる**（実測: 幅180pxで 43/43/43/140px）。grid ならあふれた分も同じ幅で次行へ落ちる。実測の列数: サイドバー幅 180px→2列 / 260px→3列 / 300px以上→4列（既定幅360pxは1行） |
 | `.opt-title-with-help` / `.help-wrap` / `.help-icon` / `.help-tooltip` | 「?」ヘルプ（hover/focus 表示）。ツールチップは**見出し行(`position:relative`)基準・`width:100%`** でサイドバー幅内に収める（`.help-wrap` に position を付けない） |
 | （撤去）`.opt-beta-badge` | 見出し横の「β版」バッジ。2026-12-04 に全部外し、CSS も消した（設定ページの `.beta-badge` も同じ） |
+| `.opt-recommend-only` / `.opt-inline-button` | 表示順序の枠の「履歴を見る」（よく見る順の時だけ・小さく目立たなく）。⚠️ 以前は `.opt-inline-reset`（「履歴をリセット」・2段階）。視聴履歴の一覧の画面の見た目は `static/history.css`（バンドルしない・doc/09 項目DN） |
 | `input[name="sidebarTheme"]`（`.opt-segment`） | テーマ切替セグメント（`#optionForm` **末尾**） |
 | `#optionContainer input[type="radio"]` | ラジオの余白/カーソル（実際は `.opt-segment` 側で `display:none`） |
 

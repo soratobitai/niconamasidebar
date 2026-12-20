@@ -880,6 +880,18 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         return true
     }
 
+    if (msg.type === 'watchHistory:open') {
+        // 視聴履歴の一覧（history.html・doc/09 項目DN）を新しいタブで開く。コンテンツスクリプトからは拡張のページを開けない
+        // （下の kick:openOptions と同じ理由。window.open だと web_accessible_resources に出す＝web に露出させることになる）。
+        // 開いたタブの隣に開く（tabs の許可は要らない）。
+        const tab = sender && sender.tab
+        const opts = { url: chrome.runtime.getURL('history.html') }
+        if (tab && Number.isInteger(tab.index)) opts.index = tab.index + 1
+        if (tab && Number.isInteger(tab.id)) opts.openerTabId = tab.id
+        chrome.tabs.create(opts).then(() => sendResponse({ ok: true }), () => sendResponse({ ok: false }))
+        return true
+    }
+
     if (msg.type === 'kick:openOptions') {
         // コンテンツスクリプトからは chrome.runtime.openOptionsPage() を呼べないので、
         // ここで代行する。chrome-extension:// への window.open はページ文脈では

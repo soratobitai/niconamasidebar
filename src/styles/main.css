@@ -947,7 +947,9 @@ html.nns-show-elapsed .program_container .program_thumbnail .elapsed_overlay {
     display: none;
 }
 
-#optionContainer .opt-inline-reset {
+/* 「履歴を見る」（視聴履歴の一覧を別のタブで開く・doc/09 項目DN）。小さく目立たなく置く（項目CW の置き方のまま）。
+   ⚠️ 以前は「履歴をリセット」（.opt-inline-reset・2段階）。全部リセットは一覧の画面へ移した。 */
+#optionContainer .opt-inline-button {
     font: inherit;
     font-size: 0.78em;
     padding: 2px 4px;
@@ -960,15 +962,8 @@ html.nns-show-elapsed .program_container .program_thumbnail .elapsed_overlay {
     text-underline-offset: 2px;
 }
 
-#optionContainer .opt-inline-reset:hover {
+#optionContainer .opt-inline-button:hover {
     opacity: .9;
-}
-
-/* 確認中（2段階の1回目を押した後）だけ目立たせる。押し間違いに気付けるように。 */
-#optionContainer .opt-inline-reset.is-armed {
-    opacity: 1;
-    font-weight: bold;
-    color: #d64545;
 }
 
 /* 外部（拡張のオプションページ）へ飛ばす行。今は Kick 連携だけが使う。
