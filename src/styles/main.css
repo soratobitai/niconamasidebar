@@ -122,7 +122,9 @@ body.nicosidebar-light,
     padding: 10px 8px 80px 8px;
     box-sizing: border-box;
 }
-#liveProgramContainer {
+/* ランキングの器（doc/09 項目DM）もフォロー中の器と同じ並べ方。 */
+#liveProgramContainer,
+#rankingProgramContainer {
     /* カードの中身（アイコン・文字）の倍率。設定「カードの大きさ」で JS が入れ替える。
        🔴 **既定は 1。** JS が入れなくても従来と同じ見た目になるようにしておく。
        ⚠️ 置くのはカードの親。カード側は継承で受ける（カード1枚ずつには入れない）。 */
@@ -151,10 +153,6 @@ body.nicosidebar-light,
     display: flex;
     align-items: center;
     justify-content: center;
-}
-.sidebar_header_item a {
-    color: var(--sb-header-fg);
-    text-decoration: none;
 }
 .sidebar_header_item_col {
     min-width: 40px;
@@ -374,6 +372,73 @@ body.nicosidebar-light,
     color: #fff;
 }
 
+/* ===== 見出しのタブ（フォロー中｜公式ランキング・doc/09 項目DM） =====
+   見出しとタブを1つにした（利用者「タイトル部分と切替タブを統合したい」2026-12-20）。見出しの文字（.sidebar_header の大きさ・太さ）を受け継ぎ、
+   選んでいるほうに下線。件数（#program_count）はフォロー中のタブの中。
+   ⚠️ 中の切り替え（.service_tabs: ニコ生｜Kick・ユーザー番組｜公式番組）は箱の形のまま（上下の段を見分けるため）。
+   間隔は利用者「タブの間隔が狭い」（2026-12-20）で広げた: 件数の後ろから次のタブの文字まで 6＋14＋6＝26px（前は 4＋4＋4＝12px）。
+   🔴 **言葉の途中で折らない**（nowrap）。既定の幅（360px）では1行。入らない幅（約340px未満）では
+   **タブは1行のまま、右のアイコンが次の行の右端へ回る**（.sidebar_header の flex-wrap・アイコンの margin-left:auto）。
+   さらに狭い（約250px未満）とタブ単位で次の行へ（.main_tabs の flex-wrap）。
+   ⚠️ タブの箱をアイコンの残りの幅に縮める形（flex:1 1 0）は、320px でタブが縦に積まれたのでやめた。 */
+.sidebar_header_tabs {
+    justify-content: flex-start;
+}
+
+.sidebar_header_icons {
+    margin-left: auto;
+}
+
+.main_tabs {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    column-gap: 14px;
+    row-gap: 2px;
+}
+
+.main_tab {
+    display: inline-flex;
+    align-items: center;
+    font: inherit;
+    white-space: nowrap;
+    padding: 3px 6px;
+    border: 0;
+    border-bottom: 2px solid transparent;
+    background: transparent;
+    color: var(--sb-header-fg);
+    opacity: 0.55;
+    cursor: pointer;
+}
+
+.main_tab.is-active {
+    opacity: 1;
+    border-bottom-color: var(--sb-accent);
+}
+
+/* 出し分け。🔴 **描画では切り替えない**（フォロー中の器は並べ替え・終了確認・自動移動・件数が前提にしている）。
+   印は見出しと本文を両方含む #sidebar_container に付く。⚠️ #api_error は JS がインラインで display を書くので !important で隠す。 */
+#sidebar_container[data-main-tab="ranking"] #liveProgramContainer,
+#sidebar_container[data-main-tab="ranking"] #serviceTabs,
+#sidebar_container[data-main-tab="ranking"] #api_error,
+#sidebar_container[data-main-tab="ranking"] #kick_notice,
+#sidebar_container:not([data-main-tab="ranking"]) #rankingKindTabs,
+#sidebar_container:not([data-main-tab="ranking"]) #rankingProgramContainer,
+#sidebar_container:not([data-main-tab="ranking"]) #ranking_error {
+    display: none !important;
+}
+
+#ranking_error {
+    margin: 8px 8px 0;
+    font-size: 0.85em;
+    color: var(--sb-fg);
+    opacity: 0.8;
+}
+
+#ranking_error[hidden] {
+    display: none;
+}
+
 .program_container .provider .provider_name {
     padding-left: 7px;
     width: 100%;
@@ -451,6 +516,86 @@ body.nicosidebar-light,
 /* 設定「同時視聴者数」が ON の時だけ出す。印は <html> に付く（両ページ共通）。 */
 html.nns-show-viewers .program_container .program_thumbnail .viewer_overlay {
     display: block;
+}
+
+/* ===== ランキングのカード（doc/09 項目DM） ===== */
+/* 推定同接は出さない（ランキングの番組には来場者の履歴が無い）。左上は順位が使う。 */
+#rankingProgramContainer .program_container .program_thumbnail .viewer_overlay {
+    display: none !important;
+}
+
+/* 順位。サムネの左上。⚠️ pointer-events:none は必須（サムネは <a> の中）。
+   大きさは利用者「もっと大きく。特に1,2,3は」（2026-12-20）で 11px → 15px（1〜3位は 21px）。 */
+.program_container .program_thumbnail .rank_badge {
+    position: absolute;
+    top: 4px;
+    left: 4px;
+    z-index: 2;
+    pointer-events: none;
+    min-width: 1.6em;
+    padding: 0 6px;
+    box-sizing: border-box;
+    text-align: center;
+    font-size: calc(15px * var(--nns-card-scale));
+    font-weight: bold;
+    line-height: 1.45;
+    color: #fff;
+    background: rgba(0, 0, 0, 0.7);
+    border-radius: 4px;
+}
+
+.program_container[data-rank="1"] .program_thumbnail .rank_badge,
+.program_container[data-rank="2"] .program_thumbnail .rank_badge,
+.program_container[data-rank="3"] .program_thumbnail .rank_badge {
+    font-size: calc(21px * var(--nns-card-scale));
+    line-height: 1.35;
+    border-radius: 5px;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.4);
+}
+
+.program_container[data-rank="1"] .program_thumbnail .rank_badge { background: #c99a06; }
+.program_container[data-rank="2"] .program_thumbnail .rank_badge { background: #8c8c8c; }
+.program_container[data-rank="3"] .program_thumbnail .rank_badge { background: #a8622f; }
+
+/* 来場者数・コメント数（タイトルの下） */
+.program_container .ranking_stats {
+    padding: 0 2px 2px;
+    font-size: calc(0.7rem * var(--nns-card-scale));
+    color: var(--sb-fg);
+    opacity: 0.7;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+/* センシティブ・ミュート中の番組はサイトと同じく絵を隠す（カードは出す）。 */
+.program_container[data-masked] .program_thumbnail_img {
+    visibility: hidden;
+}
+
+/* 動くサムネも出さない。ホバーの入口（animatedThumbnail.js の setHoverCard）で止めているが、動いている最中に隠れた時のため。
+   ⚠️ 重ね（z-index:1）は隠す札（同じ z-index:1）より後に足されるので、札の上に出る（2026-12-20 のレビュー）。 */
+.program_container[data-masked] .anim_thumb_overlay {
+    display: none !important;
+}
+
+/* ミュートした配信者はアイコンも出さない。作る時は空にしている（rankingSource.js）が、開いたまま隠れた時は
+   カードの書き直し（applyProgramInfoToCard）が空のアイコンを書かない＝残るので、ここで隠す（2026-12-20 のレビュー）。 */
+.program_container[data-masked="muted"] .provider img {
+    visibility: hidden;
+}
+
+.program_container .program_thumbnail .masked_label {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    pointer-events: none;
+    font-size: calc(0.75rem * var(--nns-card-scale));
+    color: var(--sb-fg);
+    background: var(--sb-segment-bg);
 }
 
 /* 放送開始からの経過時間（doc/09 項目CX）。同接と対で、こちらは右下。
@@ -555,6 +700,9 @@ html.nns-show-elapsed .program_container .program_thumbnail .elapsed_overlay {
     display: block;
 }
 .sidebar_body.show-settings #liveProgramContainer,
+.sidebar_body.show-settings #rankingProgramContainer,
+.sidebar_body.show-settings #rankingKindTabs,
+.sidebar_body.show-settings #ranking_error,
 .sidebar_body.show-settings #api_error {
     display: none !important; /* #api_error はJSがインラインstyleでdisplayを設定するため !important で確実に隠す */
 }

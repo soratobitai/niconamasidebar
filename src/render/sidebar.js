@@ -855,11 +855,14 @@ let elapsedTimer = null
 export function startElapsedTicker() {
     if (elapsedTimer !== null) return
     elapsedTimer = setInterval(() => {
-        const container = document.getElementById('liveProgramContainer')
-        if (!container) return
         const now = Date.now()
-        for (const card of container.children) {
-            writeElapsedLabel(card, Number(card.getAttribute('data-begin-at')), now)
+        // フォロー中の器とランキングの器（doc/09 項目DM）。見えていないほうも書いておく（切り替えた時に古い値が出ない）。
+        for (const id of ['liveProgramContainer', 'rankingProgramContainer']) {
+            const container = document.getElementById(id)
+            if (!container) continue
+            for (const card of container.children) {
+                writeElapsedLabel(card, Number(card.getAttribute('data-begin-at')), now)
+            }
         }
     }, elapsedTickMs)
 }
@@ -1145,6 +1148,8 @@ export function updateThumbnailsFromStorage(programInfos, options = {}) {
     // 画像の読み込み(全プリロードが settle)が実際に終わったら1回だけ呼ぶ。番組ごと自己連鎖サイクルが
     // 「作業完了後に次の20秒を張る」ために使う（作業時間ぶん自然にドリフトさせる）。
     const onSettled = (options && options.onSettled) || null
+    // 描く器（既定はフォロー中の器）。ランキングのタブを開いている時はランキングの器を渡す（doc/09 項目DM）。
+    const targetContainer = (options && options.container) || null
     let settledFired = false
     const fireSettled = () => { if (!settledFired) { settledFired = true; if (onSettled) onSettled() } }
     // Convert to Map for O(1) lookup if array
@@ -1152,7 +1157,7 @@ export function updateThumbnailsFromStorage(programInfos, options = {}) {
         ? new Map(programInfos.map((i) => [i.id, i]))
         : programInfos
 
-    const container = document.getElementById('liveProgramContainer')
+    const container = targetContainer || document.getElementById('liveProgramContainer')
     if (!container) {
         if (onComplete) onComplete()
         fireSettled()
@@ -1479,15 +1484,20 @@ export function flipReorder(container, reorderFn, duration = 300) {
 
 export function buildSidebarShell({ reloadImageURL, optionsImageURL }) {
     const sidebarHtml = `<div id="sidebar" class="sidebar_transition">
-                            <div id="sidebar_container">
+                            <div id="sidebar_container" data-main-tab="follow">
                                 <div class="sidebar_header">
-                                    <div class="sidebar_header_item">
-                                        <a href="https://live.nicovideo.jp/follow" title="フォロー中の番組ページへ">
-                                            フォロー中の番組
-                                            <div id="program_count"></div>
-                                        </a>
+                                    <!-- 見出しは「フォロー中｜公式ランキング」のタブ（2026-12-20 利用者「タイトル部分と切替タブを統合したい」・doc/09 項目DM）。
+                                         件数（#program_count）はフォロー中のタブの中。出し分けは #sidebar_container の data-main-tab と CSS。
+                                         ⚠️ 以前の見出しは「フォロー中の番組」でフォロー中ページへのリンクだった（タブにしたので無くなった）。
+                                         入らない幅では右のアイコンが次の行の右端へ回る。もっと狭い（約250px未満）とタブ単位で次の行へ（言葉の途中では折らない）。
+                                         ⚠️ ここはテンプレートリテラルの中。バックティックを書かないこと。 -->
+                                    <div class="sidebar_header_item sidebar_header_tabs">
+                                        <div id="mainTabs" class="main_tabs" role="tablist">
+                                            <button type="button" class="main_tab is-active" data-main-tab="follow" role="tab" title="フォロー中の放送中の番組">フォロー中<span id="program_count"></span></button>
+                                            <button type="button" class="main_tab" data-main-tab="ranking" role="tab" title="ニコ生の公式ランキング（放送中）">公式ランキング</button>
+                                        </div>
                                     </div>
-                                    <div class="sidebar_header_item">
+                                    <div class="sidebar_header_item sidebar_header_icons">
                                         <div class="sidebar_header_item_col" id="reload_programs" title="更新">
                                             <img src='${reloadImageURL}' alt="更新">
                                         </div>
@@ -1545,6 +1555,13 @@ export function buildSidebarShell({ reloadImageURL, optionsImageURL }) {
                                         <button type="button" class="service_tab" data-service-tab="kick">Kick</button>
                                     </div>
                                     <div id="liveProgramContainer"></div>
+                                    <!-- ランキング（ニコ生公式・放送中）。種類はサイトと同じ2つ（data-ranking-kind は rankingSource.js の RANKING_KINDS）。 -->
+                                    <div id="rankingKindTabs" class="service_tabs">
+                                        <button type="button" class="service_tab is-active" data-ranking-kind="user">ユーザー番組</button>
+                                        <button type="button" class="service_tab" data-ranking-kind="official">公式番組</button>
+                                    </div>
+                                    <div id="ranking_error" hidden>ランキングを取得できませんでした。</div>
+                                    <div id="rankingProgramContainer"></div>
                                 </div>
                             </div>
                         </div>`
@@ -1597,7 +1614,7 @@ export function buildSidebarShell({ reloadImageURL, optionsImageURL }) {
                                 <div class="opt-section">
                                     <div class="opt-label opt-title-with-help">
                                         自動更新
-                                        <span class="help-wrap"><span class="help-icon" aria-label="ヘルプ" tabindex="0">?</span><span class="help-tooltip" role="tooltip">番組リストを指定秒数で自動更新します。（更新ボタンで手動更新も可）<br>サムネイルはこの設定と関係なく自動更新されます（20〜60秒）。</span></span>
+                                        <span class="help-wrap"><span class="help-icon" aria-label="ヘルプ" tabindex="0">?</span><span class="help-tooltip" role="tooltip">フォロー中の番組を指定秒数で自動更新します。ランキングを開いている時はランキングも。（更新ボタンで手動更新も可）<br>サムネイルはこの設定と関係なく自動更新されます（20〜60秒）。</span></span>
                                     </div>
                                     <!-- id は値ベース（旧: updateProgramsInterval1〜3 の連番）。選択肢を増やした時に
                                          連番だと意味がずれ、検証スクリプトの「60秒に設定できた」が黙って別の値を
@@ -1636,7 +1653,7 @@ export function buildSidebarShell({ reloadImageURL, optionsImageURL }) {
                                 <div class="opt-section">
                                     <div class="opt-label opt-title-with-help">
                                         自動移動
-                                        <span class="help-wrap"><span class="help-icon" aria-label="ヘルプ" tabindex="0">?</span><span class="help-tooltip" role="tooltip">視聴中の番組が終わったら、リストの先頭の番組へ自動で移動します。<br>タブで分けている時は、表示中のタブの先頭へ移動します。</span></span>
+                                        <span class="help-wrap"><span class="help-icon" aria-label="ヘルプ" tabindex="0">?</span><span class="help-tooltip" role="tooltip">視聴中の番組が終わったら、フォロー中の番組の先頭へ自動で移動します（ランキングからは選びません）。<br>ニコ生｜Kick のタブで分けている時は、表示中のタブの先頭へ移動します。</span></span>
                                     </div>
                                     <div class="opt-segment">
                                         <input type="radio" id="autoNextProgramOff" name="autoNextProgram" value="off"><label for="autoNextProgramOff">OFF</label>

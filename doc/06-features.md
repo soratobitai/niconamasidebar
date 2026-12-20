@@ -48,6 +48,8 @@ storage へ書き戻す**（`pickOptionKeys` で `optionKeys` のキーだけ）
 | **Kick 連携 ON/OFF** | （フォーム外・**拡張のオプションページ**） | — | **保存しない**（`chrome.permissions.contains()` が唯一の真実） | 無効 | options.html | `permissions.onAdded/onRemoved` → SW が各タブへ `kick:stateChanged` |
 | **追加の許可**（doc/09 項目DE） | （フォーム外・**拡張のオプションページ**の Kick 欄。連携が有効で、後から足した許可が足りない時だけ出る） | — | **保存しない**（同上） | — | options.html の「追加の許可について」＋［許可する］／**ニコ生ページと kick.com の両方**のサイドバー上部の「アップデートで新しい許可が必要になりました」［確認する］［×］（配線は `ui/permNotice.js` の `setupPermNotice` 1つ・doc/09 項目DH） | ［確認する］は設定ページを開くだけ（許可はそこでしか取れない）。［×］は `permNoticeDismissedOrigins`（`chrome.storage.local`・**optionKeys ではない**）に閉じた時点の origin を足す＝その origin では二度と出さない。許可されると `kick:stateChanged` で消える |
 | **番組表示方法** | `kickDisplayMode` | `mixed`(統合表示)/`tabs`(タブで分ける) | `kickDisplayMode` | `'mixed'` | sidebar.js（**Kick 有効時のみ表示**） | onChanged→`syncServiceTabs`（再描画せず CSS で出し分け） |
+| 見出しのタブ | `sidebarMainTab` | `follow`(フォロー中)/`ranking` | `sidebarMainTab` | `'follow'` | サイドバーの見出しの「フォロー中｜公式ランキング」 | クリックで保存（他タブには伝えない＝次に開く時の記憶）。一覧は `MAIN_TABS`（ui/rankingTab.js） |
+| ランキングの種類 | `rankingKind` | `user`(ユーザー番組)/`official`(公式番組) | `rankingKind` | `'user'` | ランキングの中の切り替え | クリックで保存。一覧は `RANKING_KINDS`（services/rankingSource.js） |
 | 選択中のタブ | `kickActiveTab` | `mixed`(統合)/`nicolive`/`kick` | `kickActiveTab` | `'nicolive'` | サイドバー上部のタブ（`tabs` の時だけ表示） | クリックで保存。一覧は `SERVICE_TABS`（sidebar.js）が唯一の定義 |
 | **カードの大きさ** | `cardSize` | `small`/`medium`/`large` | `cardSize` | `'medium'` | sidebar.js（番組カードの設定の中） | onChanged→`setCardSize`＋`setProgramContainerWidth`（取得はしない） |
 | **同時視聴者数** | `showViewerCount` | `on`/`off` | `showViewerCount` | `'off'` | sidebar.js（番組カードの設定の中） | onChanged→`applyShowViewerCount`（`<html>` の印を付け外し） |
@@ -223,6 +225,24 @@ storage へ書き戻す**（`pickOptionKeys` で `optionKeys` のキーだけ）
 - ⚠️ **他拡張との共存**: 姉妹拡張「別窓くん」はサムネホバーで別窓ボタン(`.nicolive_link_button_wrap`, `z-index:2`)を出す。
   オーバーレイの `z-index` を **1**（ボタンより下）にして覆い隠さないようにしている（main.css）。オーバーレイを作り直す際も、
   必ず「ベースサムネの上・ホバーボタンの下」を維持すること。
+
+## 16. ランキングのタブ（2026-12-20・doc/09 項目DM）
+- サイドバーの見出しが「**フォロー中（件数）｜公式ランキング**」のタブ（見出しとタブを1つにした。以前の見出し「フォロー中の番組」のフォロー中ページへのリンクは無い）。
+  約340px 以上で1行。狭いとタブは1行のまま右のアイコンが次の行へ、さらに狭いとタブ単位で次の行へ（言葉の途中では折らない）。ランキングはニコ生公式のランキング（放送中）で、中で「ユーザー番組｜公式番組」を切り替える（サイトと同じ2つ）。
+  今の「ニコ生｜Kick」の切り替えはフォロー中の中に残る。**両ページ**（ニコ生の視聴ページ・kick.com）に出る。
+- 取得: `services/rankingSource.js`（ページの HTML に埋め込まれた一覧を読む・API は無い・[05 §1-2b](./05-external-api.md)）。kick.com は SW 経由。
+  **取りに行くのはランキングのタブを開いている間だけ**。間隔は「自動更新」の設定（既定120秒。OFF なら開いた時と更新ボタンだけ）。
+  タブを開いた時・サイドバーを開いた時は、1分より古ければ取り直す（順位は1分ごとに大きく動く）。種類の切り替えでは取り直さない。
+  取得は重ねず、60秒で見捨てる。取ったら次の定期をそこから数え直す。失敗しても前の一覧を出したまま、上に「更新できませんでした。前の順位を表示しています。」
+  （一度も取れていない時は「取得できませんでした」）。見出しのタブを押すと、設定を開いていても閉じる。
+- 表示: **フォロー中とは別の器**（`#rankingProgramContainer`）。出し分けは `#sidebar_container[data-main-tab]` と CSS（見出しと本文を両方含む）。
+  カードは今のもの＋左上に順位（15px・1〜3位は 21px で色付き）・タイトルの下に来場者数とコメント数（「フォロー中」の印は付けない・利用者）。
+  推定同接は出さない。センシティブな番組（表示を許可していない人）とミュートした配信者の番組は**サイトと同じく絵を隠す**。
+  🔴 カードの DOM id は「r＋番組番号」（フォロー中のカードと同じ id にしない）。
+- サムネ: 共通のループが「見えている器」を更新する（ランキングを開いている間はランキングの器）。動くサムネもランキングで動く（ホバーと消えたカードのコマの片付けは両方の器・コマはカードの id ごと）。
+  絵を隠した番組は動かさない。保存したコマの掃除は定期（5分）にも走り、上限を超えたらランキングのコマから消す。
+- 更新ボタン: ランキングを開いている時はランキングを取り直し、ランキングのサムネをまとめて取り直す。
+- 入れないもの: 自動移動の行き先・よく見る順・保存（programInfos）。
 
 ## 14. 番組詳細の取得（フロントAPI一括・ページング対応）
 - 番組詳細（視聴者数/コメント/ライブサムネURL/配信者/providerType/会員限定/開始時刻）は、**フォロー中ページが「もっと見る」で叩く公開フロントAPI**を直接呼んで全放送中フォロー番組ぶんを一括取得し、`upsertProgramInfos` で localStorage `programInfos` に保存（`_fetchedAt` 付与）。実装は `src/services/followPageSource.js`。SSR埋め込みデータ（`embedded-data`）のスクレイプは廃止した。

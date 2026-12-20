@@ -161,15 +161,27 @@ export async function loadFrames(id) {
  */
 export async function cleanupFrames(ttlMs, maxEntries) {
     if (!alive()) return
+    let deleted = null
     try {
-        await chrome.runtime.sendMessage({ type: 'frames:cleanup', ttlMs, maxEntries })
+        const res = await chrome.runtime.sendMessage({ type: 'frames:cleanup', ttlMs, maxEntries })
+        if (res && Array.isArray(res.deleted)) deleted = res.deleted
     } catch (e) {
         // skip
     } finally {
-        // ⚠️ 掃除で何が消えたかは分からない。**送信済みの記録を全部捨てる。**
-        //    残したままだと「SW には無いのに送らない」コマが生まれ、
-        //    そのコマは二度と保存されない（次回の保存で `stored` が合わず自己修復はするが、
-        //    ここで捨てておけば1周期無駄にせずに済む）。
-        sentSigs.clear()
+        // ⚠️ 消えた番組の送り済みの記録を捨てる。残したままだと「SW には無いのに送らない」コマが生まれ、
+        //    そのコマは二度と保存されない（次回の保存で `stored` が合わず自己修復はするが、ここで捨てておけば1周期無駄にせずに済む）。
+        // 🔴 **消えたものだけ捨てる。** 掃除は定期（5分）にも走るので、毎回全部捨てると5分ごとに全カードのコマを送り直す
+        //    （ランキングを開いていれば約50件×150KB・doc/09 項目DM）。消えたものが分からない時だけ全部捨てる。
+        if (deleted) for (const id of deleted) sentSigs.delete(String(id))
+        else sentSigs.clear()
     }
+}
+
+/**
+ * 番組のコマを手放した時に、送り済みの記録も捨てる。
+ * 🔴 ランキングは番組が入れ替わり続けるので、捨てないとページに居る間ずっと増える（doc/09 項目DM）。
+ * 戻ってきた番組は、次の保存で全部送り直す（1件ぶん）。
+ */
+export function forgetSentFrames(id) {
+    sentSigs.delete(String(id))
 }

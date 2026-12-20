@@ -101,6 +101,9 @@ const IMAGE_PROXY_ALLOWED = [/^https:\/\/[a-z0-9-]+\.dlive\.nicovideo\.jp\//i, /
 
 // ニコ生のフォロー中番組API（放送中のみ）。src/services/followPageSource.js と同じURL。
 const NICO_FOLLOW_API = 'https://live.nicovideo.jp/front/api/pages/follow/v1/programs'
+// ニコ生公式のランキングのページ（kick.com のサイドバーのランキング用・doc/09 項目DM）。
+// ⚠️ src/config/constants.js の rankingPageUrl と同じ値にすること。
+const NICO_RANKING_URL = 'https://live.nicovideo.jp/ranking'
 const NICO_PAGE_LIMIT = 100
 const NICO_MAX_PAGES = 10
 
@@ -550,6 +553,28 @@ async function fetchNicoFollowed() {
 }
 
 /**
+ * ニコ生公式のランキングのページを取って HTML をそのまま返す（kick.com のサイドバーのランキング用・doc/09 項目DM）。
+ * 🔴 **ここでは読まない。** 読み方は src/services/rankingSource.js の parseRankingHtml 1つ（SW はバンドルされないので
+ *    ここに写すと2つになる）。約150KB。
+ * ログインしていればその人のミュートとセンシティブの設定が入るよう cookie を載せる（Kick 連携の許可に live.nicovideo.jp が入っている）。
+ */
+async function fetchNicoRanking() {
+    if (!(await hasKickPermission())) return { ok: false, reason: 'no-permission' }
+    let res
+    try {
+        res = await fetch(NICO_RANKING_URL, { credentials: 'include', cache: 'no-store' })
+    } catch (e) {
+        return { ok: false, reason: 'network' }
+    }
+    if (!res.ok) return { ok: false, reason: 'http', status: res.status }
+    try {
+        return { ok: true, html: await res.text() }
+    } catch (e) {
+        return { ok: false, reason: 'network' }
+    }
+}
+
+/**
  * 画像を取得して data URL で返す（**kick.com 上の動くサムネ専用**）。
  *
  * 🔴 **CORS はブラウザがページに課す制限で、SW からの取得には適用されない。**
@@ -728,7 +753,14 @@ async function framesLoad(id) {
     }
 }
 
+// ランキングのカード（DOM id が r＋番号）のコマか。フォロー中は番号だけ・Kick は k 始まり。
+function isRankingFrameId(id) {
+    return /^r\d+$/.test(String(id))
+}
+
 async function framesCleanup(ttlMs, maxEntries) {
+    // 消した番組。送り手（animFrameStore.js）は、これだけ「送り済み」の記録を捨てる（全部捨てると定期の掃除のたびに全部送り直す）。
+    const deleted = []
     try {
         const db = await openFrameDB()
         await new Promise((resolve) => {
@@ -741,23 +773,29 @@ async function framesCleanup(ttlMs, maxEntries) {
                 if (cursor) {
                     const v = cursor.value
                     if (!v || typeof v.updatedAt !== 'number' || v.updatedAt < cutoff) {
+                        deleted.push(String(cursor.primaryKey))
                         cursor.delete()
                     } else {
                         survivors.push({ id: v.id, updatedAt: v.updatedAt })
                     }
                     cursor.continue()
                 } else if (survivors.length > maxEntries) {
-                    survivors.sort((a, b) => a.updatedAt - b.updatedAt)
+                    // 🔴 上限を超えたら**ランキングのコマから**消す（doc/09 項目DM）。ランキングは番組が入れ替わり続け、
+                    //    開いている間はフォロー中のコマが更新されない＝古い順だけだと、フォロー中のコマが先に消えていた。
+                    survivors.sort((a, b) => (isRankingFrameId(b.id) - isRankingFrameId(a.id)) || (a.updatedAt - b.updatedAt))
                     const overflow = survivors.length - maxEntries
-                    for (let i = 0; i < overflow; i++) store.delete(survivors[i].id)
+                    for (let i = 0; i < overflow; i++) {
+                        deleted.push(String(survivors[i].id))
+                        store.delete(survivors[i].id)
+                    }
                 }
             }
             tx.oncomplete = () => resolve()
             tx.onerror = () => resolve()
             tx.onabort = () => resolve()
         })
-    } catch (e) { /* skip */ }
-    return { ok: true }
+    } catch (e) { return { ok: true } /* 何が消えたか分からない＝送り手は全部捨てる */ }
+    return { ok: true, deleted }
 }
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
@@ -786,6 +824,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
     if (msg.type === 'nico:followed') {
         fetchNicoFollowed().then(sendResponse, (e) => {
+            sendResponse({ ok: false, reason: 'internal', message: String((e && e.message) || e) })
+        })
+        return true
+    }
+
+    if (msg.type === 'nico:ranking') {
+        fetchNicoRanking().then(sendResponse, (e) => {
             sendResponse({ ok: false, reason: 'internal', message: String((e && e.message) || e) })
         })
         return true

@@ -159,7 +159,8 @@ export async function getOptions(defaultOptions = {}) {
  * @param {Record<string, any>} options
  * @returns {Promise<void>}
  */
-const UI_STATE_KEYS = ['isOpenSidebar', 'sidebarWidth']
+// ⚠️ 見出しのタブ・ランキングの種類も、別のタブで設定を保存した時に古い値で上書きしない（2026-12-20 のレビュー・doc/09 項目DM）
+const UI_STATE_KEYS = ['isOpenSidebar', 'sidebarWidth', 'sidebarMainTab', 'rankingKind']
 
 export async function saveOptions(options) {
     // 🔴 **設定キーだけを取り出してから書く**（doc/09 項目CP）。呼び出し側が渡してくるのは

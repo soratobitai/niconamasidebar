@@ -3966,6 +3966,644 @@ async function kickStyleParityGroup() {
 }
 
 /**
+ * DM: ニコ生公式のランキングのタブ（2026-12-20・利用者依頼「フォロー中の番組とタブで分けたい」）。
+ *
+ * 一覧は https://live.nicovideo.jp/ranking の HTML に埋め込まれている（API は無い）。読み方は services/rankingSource.js、
+ * タブ・取得・描画は ui/rankingTab.js の1つで、両ページは口だけを渡す。ここでは
+ *   (1) 読み方（実物と同じ形の材料で）  (2) タブの部品を偽の DOM で実際に動かす  (3) 両ページの配線
+ * を縛る。⚠️ 材料の項目名は 2026-12-20 に取った実物のまま（変えると実物と違う形で通る）。
+ */
+async function rankingGroup() {
+    console.log('=== DM ランキングのタブ ===')
+    const { readFileSync } = await import('fs')
+    const rs = await import('../src/services/rankingSource.js')
+    const nap = (ms) => new Promise((r) => setTimeout(r, ms))
+    // ⚠️ 取得の待ちは**全部期限付き**にすること。返らない形に壊すと、検査ごと止まって結果が出なかった（変異検査で「途中で終わった」）。
+    const settle = (p, ms = 500) => Promise.race([Promise.resolve(p).then(() => 'done'), nap(ms).then(() => 'timeout')])
+    const userSeed = (n, extra = {}) => ({ type: 'seed', value: {
+        title: `ユーザー${n}`, listingThumbnail: `https://asset2.dlive.nicovideo.jp/5e22/${n}/screenshot/123/thumbnail-352x198/screenshot.jpg`,
+        watchPageUrl: `https://live.nicovideo.jp/watch/lv35205${n}?ref=RankingPage-UserProgramListSection-ProgramCard&provider_type=community`,
+        providerType: 'community', isFollowerOnly: false, isSensitive: false, nicoliveProgramId: `lv35205${n}`, payment: false,
+        beginTime: 1797743005, endTime: 1797750205, openTime: null, status: 'ON_AIR',
+        timeshift: { isPlayable: false, isReservable: true }, nicoad: { totalPoint: 381300, userName: '', userIcon: '', decoration: 'normal' },
+        supplier: { name: `配信者${n}`, programProviderId: `1281${n}`, icons: { uri150x150: `https://img.nicoprofile.nimg.jp/usericon/1281/1281${n}.jpg` } },
+        statistics: { watchCount: 8436, commentCount: 39162, timeshiftReservationCount: 6 }, ...extra,
+    } })
+    const channelSeed = (n, extra = {}) => ({ type: 'seed', value: {
+        title: `公式${n}`, listingThumbnail: `https://listing-thumbnail.live.nicovideo.jp?image=prod-lv3520${n}/thumbnail_1.jpg&w=352&h=198&v=1`,
+        watchPageUrl: `https://live.nicovideo.jp/watch/lv3520${n}?ref=RankingPage-OfficialAndChannelProgramListSection-ProgramCard&provider_type=official_and_channel`,
+        providerType: 'channel', isFollowerOnly: false, isSensitive: false, nicoliveProgramId: `lv3520${n}`, beginTime: 1797699600, status: 'ON_AIR',
+        socialGroup: { id: `ch26${n}`, name: `チャンネル${n}`, thumbnailUrl: `https://secure-dcdn.cdn.nimg.jp/comch/channel-icon/128x128/ch26${n}.jpg` },
+        // 実測: 公式・チャンネルの番組にも supplier があり、中身は運営会社
+        supplier: { name: '株式会社ドワンゴ' },
+        statistics: { watchCount: 10751, commentCount: 29444 }, ...extra,
+    } })
+    // 実物と同じ書き方（&quot; &amp; &#x27;）で属性へ埋める
+    const encode = (s) => s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/'/g, '&#x27;')
+    const page = (props) => `<!doctype html><html><head><title>ランキング - ニコニコ生放送</title></head><body><script id="embedded-data" data-props="${encode(JSON.stringify(props))}"></script></body></html>`
+    const props = (over = {}) => ({
+        user: { isLoggedIn: false, allowSensitiveContents: false }, userMute: { targets: [] },
+        ranking: { statusCategory: 'onair', todayBaseMs: 1797699600000,
+            userPrograms: [userSeed(1), userSeed(2), userSeed(3, { isSensitive: true })], officialAndChannelPrograms: [channelSeed(1)] },
+        ...over,
+    })
+    // 配信者が固定画像を設定している番組（実測: ユーザー番組50件中9件）。listingThumbnail は固定画像、ライブスクショは flipped に入る
+    const fixedImageSeed = (n) => userSeed(n, {
+        listingThumbnail: `https://listing-thumbnail.live.nicovideo.jp?image=prod-lv35205${n}/thumbnail_1797.jpg&w=352&h=198&v=1797`,
+        flippedListingThumbnail: `https://asset2.dlive.nicovideo.jp/4723/${n}/screenshot/123/thumbnail-352x198/screenshot.jpg`,
+    })
+    const parse = (p) => rs.parseRankingHtml(page(p))
+
+    // --- (1) 読み方 ---
+    let r = parse(props())
+    check('DM （空振り防止）読める（ユーザー番組3件・公式番組1件）', r.ok && r.user.length === 3 && r.official.length === 1, JSON.stringify(r).slice(0, 120))
+    const u1 = r.user[0] || {}
+    check('DM 番組の形はフォローAPIと同じ変換（id・配信者・来場者・コメント）',
+        u1.id === 'lv352051' && u1.providerType === 'user' && u1.contentOwner && u1.contentOwner.name === '配信者1'
+        && u1.contentOwner.id === '12811' && /usericon/.test(u1.contentOwner.icon) && u1.viewers === 8436 && u1.comments === 39162,
+        JSON.stringify(u1).slice(0, 200))
+    check('DM 🔴 開始時刻はランキングの秒をミリ秒に直す（そのまま使うと1970年になる）',
+        !!u1.onAirTime && u1.onAirTime.beginAt === new Date(1797743005 * 1000).toISOString(), u1.onAirTime && u1.onAirTime.beginAt)
+    check('DM ユーザー番組のサムネはライブスクショ（サムネの定期更新の対象）',
+        !!(u1.liveScreenshotThumbnailUrls && /\/screenshot\//.test(u1.liveScreenshotThumbnailUrls.middle)))
+    {
+        const fr = parse(props({ ranking: { userPrograms: [fixedImageSeed(7)], officialAndChannelPrograms: [] } }))
+        const f7 = (fr.ok && fr.user[0]) || {}
+        check('DM 🔴 固定画像を設定している配信者の番組も、flipped のライブスクショを使う（配信者アイコンのままにしない）',
+            !!(f7.liveScreenshotThumbnailUrls && /\/screenshot\//.test(f7.liveScreenshotThumbnailUrls.middle)) && /\/screenshot\//.test(f7.thumbnailUrl || ''),
+            JSON.stringify(f7.liveScreenshotThumbnailUrls))
+    }
+    check('DM 順位は並びの位置・出どころはランキング', r.user.map((p) => p.rank).join(',') === '1,2,3' && u1._source === 'ranking')
+    const c1 = r.official[0] || {}
+    check('DM 🔴 公式・チャンネルの番組はチャンネルを配信者として出す（supplier の運営会社にしない）',
+        c1.contentOwner && c1.contentOwner.name === 'チャンネル1' && c1.contentOwner.id === 'ch261' && c1.providerType === 'channel',
+        JSON.stringify(c1.contentOwner))
+    const s3 = r.user[2] || {}
+    check('DM 🔴 センシティブな番組は、表示を許可していなければ絵を隠し、定期更新の対象からも外す（サイトと同じ）',
+        s3.masked === 'sensitive' && !s3.liveScreenshotThumbnailUrls && s3.thumbnailUrl === '', JSON.stringify(s3).slice(0, 160))
+    r = parse(props({ user: { allowSensitiveContents: true } }))
+    check('DM 表示を許可していればセンシティブでも隠さない', r.user[2].masked === '' && !!r.user[2].liveScreenshotThumbnailUrls)
+    r = parse(props({ userMute: { targets: ['12812', 'ch261'] } }))
+    check('DM 🔴 ミュートした配信者は絵とアイコンを隠す（ユーザー番組は programProviderId・公式はチャンネルの id で照合）',
+        r.user[1].masked === 'muted' && r.user[1].contentOwner.icon === '' && r.official[0].masked === 'muted' && r.user[0].masked === '',
+        `${r.user[1].masked} / ${r.official[0].masked} / ${r.user[0].masked}`)
+    check('DM 🔴 埋め込みが無いページ（メンテナンス等）は失敗（0件にしない）', rs.parseRankingHtml('<html><body>メンテナンス中</body></html>').ok === false)
+    check('DM 🔴 一覧が無い形は失敗（0件にしない）', parse({ ranking: { statusCategory: 'onair' } }).ok === false)
+    check('DM 壊れた JSON は失敗', rs.parseRankingHtml('<script id="embedded-data" data-props="{&quot;ranking"></script>').ok === false)
+    r = parse(props({ ranking: { userPrograms: [userSeed(1), { type: 'skeleton' }, userSeed(3)], officialAndChannelPrograms: [] } }))
+    check('DM 形の違う1件は飛ばし、順位はサイトの並びのまま', r.ok && r.user.map((p) => p.rank).join(',') === '1,3', r.ok && r.user.map((p) => p.rank).join(','))
+    r = parse(props({ ranking: { userPrograms: [userSeed(1, { title: "It's \"A\" & B" })], officialAndChannelPrograms: [] } }))
+    check('DM 属性の文字参照（&#x27; &quot; &amp;）を戻す', r.ok && r.user[0].title === "It's \"A\" & B", r.ok && r.user[0].title)
+
+    let asked = null
+    const viaPage = await rs.fetchRankingViaPage(async (url, init) => { asked = { url, init }; return { ok: true, status: 200, text: async () => page(props()) } })
+    check('DM ニコ生ページはランキングのページを cookie 付き・キャッシュ無しで取る（ログインしていればその人の設定が入る）',
+        viaPage.ok && asked.url === 'https://live.nicovideo.jp/ranking' && asked.init.credentials === 'include' && asked.init.cache === 'no-store',
+        JSON.stringify(asked))
+    check('DM 取得の失敗（HTTP・通信）は失敗として返す',
+        (await rs.fetchRankingViaPage(async () => ({ ok: false, status: 503 }))).ok === false
+        && (await rs.fetchRankingViaPage(async () => { throw new Error('down') })).ok === false)
+    const { rankingPageUrl } = await import('../src/config/constants.js')
+    const swSrc = stripComments(readFileSync(new URL('../static/sw.js', import.meta.url), 'utf8'))
+    const fnBodyOf = (src, header) => {
+        const i = src.indexOf(header)
+        if (i < 0) return ''
+        const m = /\r?\n\}\r?\n/.exec(src.slice(i))
+        return m ? src.slice(i, i + m.index + m[0].length) : ''
+    }
+    const swRank = fnBodyOf(swSrc, 'async function fetchNicoRanking()')
+    check('DM SW のランキングの URL は constants と同じ値', swSrc.includes(`const NICO_RANKING_URL = '${rankingPageUrl}'`), rankingPageUrl)
+    check('DM 🔴 SW は Kick 連携の許可がある時だけ cookie 付きで取り、HTML をそのまま返す（読み方を写さない）',
+        /if \(!\(await hasKickPermission\(\)\)\) return \{ ok: false, reason: 'no-permission' \}/.test(swRank)
+        && /fetch\(NICO_RANKING_URL, \{ credentials: 'include', cache: 'no-store' \}\)/.test(swRank)
+        && /return \{ ok: true, html: await res\.text\(\) \}/.test(swRank)
+        && /msg\.type === 'nico:ranking'/.test(swSrc) && !/embedded-data/.test(swSrc))
+
+    // --- (2) タブの部品を偽の DOM で動かす ---
+    {
+        const { installMockDom } = await import('./mock-dom.mjs')
+        const rt = await import('../src/ui/rankingTab.js')
+        const dom = installMockDom()
+        try {
+            const el = (tag, cls, id) => { const e = document.createElement(tag); if (cls) e.className = cls; if (id) e.id = id; return e }
+            // 印を付ける先は #sidebar_container（見出しのタブと本文の器を両方含む）
+            const body = el('div', '', 'sidebar_container')
+            body.setAttribute('data-main-tab', 'follow')
+            const mainTabs = el('div', 'main_tabs', 'mainTabs')
+            const btnFollow = el('button', 'main_tab is-active'); btnFollow.dataset.mainTab = 'follow'
+            const btnRanking = el('button', 'main_tab'); btnRanking.dataset.mainTab = 'ranking'
+            mainTabs.appendChild(btnFollow); mainTabs.appendChild(btnRanking)
+            const kindTabs = el('div', 'service_tabs', 'rankingKindTabs')
+            const btnUser = el('button', 'service_tab is-active'); btnUser.dataset.rankingKind = 'user'
+            const btnOfficial = el('button', 'service_tab'); btnOfficial.dataset.rankingKind = 'official'
+            kindTabs.appendChild(btnUser); kindTabs.appendChild(btnOfficial)
+            const err = el('div', '', 'ranking_error'); err.hidden = true
+            const rc = el('div', '', 'rankingProgramContainer')
+            // 設定を開いている本文（タブは見出しにあるので、設定の間も押せる）
+            const sbody = el('div', 'sidebar_body show-settings')
+            for (const x of [mainTabs, kindTabs, err, rc, sbody]) body.appendChild(x)
+            dom.root.appendChild(body)
+            // フォロー中の器に、ランキング1位と同じ番組（lv352051）のカード
+            const followed = el('div', 'program_container', '352051')
+            dom.container.appendChild(followed)
+
+            const parsed = parse(props())
+            let fetches = 0
+            let fetchImpl = async () => parsed
+            let resyncs = 0
+            let manualAfter = 0
+            const saved = {}
+            const loading = []
+            const tab = rt.createRankingTab({
+                fetchRanking: () => { fetches++; return fetchImpl() },
+                loadingImageURL: 'l.gif',
+                intervalMs: () => null,
+                canFetch: () => true,
+                setLoading: (on) => loading.push(on),
+                onContainerChange: () => { resyncs++ },
+                applyCardWidth: () => {},
+                saveMainTab: (t) => { saved.main = t },
+                saveKind: (k) => { saved.kind = k },
+                afterManualRefresh: () => { manualAfter++ },
+                timeoutMs: 80,
+            })
+            tab.setState({ main: 'nope', kind: 'nope' })
+            tab.attach()
+            check('DM 知らない保存値は使わない（既定のフォロー中）', !tab.isActive() && body.getAttribute('data-main-tab') === 'follow')
+
+            const settingsBefore = sbody.classList.contains('show-settings')
+            mainTabs.fire('click', { target: btnRanking })
+            check('DM 🔴 見出しのタブを押したら設定を閉じる（閉じないと下線だけ動いて画面は設定のまま）',
+                settingsBefore && !sbody.classList.contains('show-settings'))
+            // ⚠️ ここで自分から refresh を呼ばないこと（呼ぶと「開いても取りに行かない」形でも通った）。取得の約束が済むのを待つだけ。
+            await nap(10)
+            const ids = rc.children.map((x) => x.id)
+            check('DM 🔴 ランキングを開くと取りに行き、出し分けの印を付け、選んだタブを保存する',
+                tab.isActive() && body.getAttribute('data-main-tab') === 'ranking' && saved.main === 'ranking' && fetches === 1
+                && btnRanking.classList.contains('is-active') && !btnFollow.classList.contains('is-active'),
+                `${body.getAttribute('data-main-tab')} / 保存 ${saved.main} / 取得 ${fetches}`)
+            check('DM 🔴 ランキングのカードの id は r＋番組番号（フォロー中のカードと同じ id にしない）',
+                ids.join(',') === 'r352051,r352052,r352053' && dom.getById('352051') === followed, ids.join(','))
+            // ⚠️ カードが無い形に壊した時も「不合格」と数える（例外で検査ごと止まると結果が出ない）
+            const first = rc.children[0] || null
+            const textOf = (card, sel) => { const x = card && card.querySelector(sel); return x ? x.textContent : null }
+            check('DM カードに順位・来場者数とコメント数',
+                !!first && first.getAttribute('data-rank') === '1' && textOf(first, '.rank_badge') === '1'
+                && textOf(first, '.ranking_stats') === '来場 8,436・コメ 39,162', String(textOf(first, '.ranking_stats')))
+            check('DM 「フォロー中」の印は付けない（利用者「不要です」2026-12-20）',
+                rc.children.length > 0 && rc.children.every((x) => !x.querySelector('.followed_mark')))
+            const third = rc.children[2] || null
+            check('DM 🔴 センシティブな番組は絵を隠す印と説明',
+                !!third && third.getAttribute('data-masked') === 'sensitive' && textOf(third, '.masked_label') === 'センシティブな番組')
+            check('DM サムネの更新に渡す番組の id はカードの id', tab.thumbInfos().map((p) => p.id).join(',') === 'r352051,r352052,r352053')
+            check('DM 器が変わったらサムネのループに知らせる', resyncs >= 2, `${resyncs} 回`)
+
+            kindTabs.fire('click', { target: btnOfficial })
+            await nap(10) // 取り直す形なら、ここまでに取得が始まる（取得は次の順番で始まる）
+            check('DM 種類の切り替えは取り直さず、覚えている一覧で描き直して保存する',
+                rc.children.map((x) => x.id).join(',') === 'r35201' && fetches === 1 && saved.kind === 'official'
+                && btnOfficial.classList.contains('is-active'), `${rc.children.map((x) => x.id).join(',')} / 取得 ${fetches}`)
+            kindTabs.fire('click', { target: btnUser })
+
+            // 重ねない
+            let release = null
+            fetchImpl = () => new Promise((res) => { release = () => res(parsed) })
+            const p1 = tab.refresh()
+            const p2 = tab.refresh()
+            await nap(0) // 取得は次の順番で始まる
+            check('DM 🔴 取得は重ねない（走っていればその約束を返す）', fetches === 2 && p1 === p2, `取得 ${fetches}`)
+            if (release) release()
+            await settle(p1)
+            // 失敗しても前の一覧を出したまま
+            fetchImpl = async () => ({ ok: false, reason: 'http' })
+            await settle(tab.refresh())
+            // 2026-12-20 の2回目のレビュー: 前は「前の一覧がある間は知らせない」で、メンテナンス中などは古い順位のまま何も出なかった
+            check('DM 🔴 取得に失敗しても前の一覧を出したまま（点滅させない）・上に「更新できませんでした」と知らせる',
+                rc.children.length === 3 && err.hidden === false && err.textContent === rt.RANKING_ERROR_TEXTS.stale, `${err.hidden} / ${err.textContent}`)
+            fetchImpl = async () => parsed
+            await settle(tab.refresh())
+            check('DM 次に取れたら知らせを消す', err.hidden === true)
+            // 返らない取得は見捨てる
+            fetchImpl = () => new Promise(() => {})
+            const hang = await settle(tab.refresh())
+            check('DM 🔴 返らない取得は見捨てる（二度と取れなくならない）', hang === 'done', hang)
+            fetchImpl = async () => parsed
+            const before = fetches
+            await settle(tab.refresh())
+            check('DM 見捨てた後にまた取れる', fetches === before + 1)
+            // 古さ
+            const realNow = Date.now
+            await settle(tab.refreshIfStale())
+            const afterFresh = fetches
+            Date.now = () => realNow() + rt.RANKING_STALE_MS + 1000
+            try { await settle(tab.refreshIfStale()) } finally { Date.now = realNow }
+            check('DM 開いた時は古い時（1分）だけ取り直す', afterFresh === before + 1 && fetches === afterFresh + 1, `${before} → ${afterFresh} → ${fetches}`)
+            // 更新ボタン
+            loading.length = 0
+            await settle(tab.manualRefresh())
+            check('DM 更新ボタンは更新中の表示を出して消し、取れた後にサムネをまとめて取り直させる',
+                loading.join(',') === 'true,false' && manualAfter === 1, `${loading.join(',')} / ${manualAfter}`)
+            // フォロー中へ戻ると取らない
+            mainTabs.fire('click', { target: btnFollow })
+            const fBack = fetches
+            await settle(tab.refreshIfStale())
+            Date.now = () => realNow() + rt.RANKING_STALE_MS + 1000
+            try { await settle(tab.refreshIfStale()) } finally { Date.now = realNow }
+            check('DM 🔴 フォロー中を見ている間はランキングを取りに行かない', !tab.isActive() && fetches === fBack && body.getAttribute('data-main-tab') === 'follow')
+            // 選んでいるランキングをもう一度押した時も、古ければ取る（裏タブで開いて取れていなかった時の逃げ道）
+            mainTabs.fire('click', { target: btnRanking })
+            await settle(tab.refresh())
+            const againBase = fetches
+            mainTabs.fire('click', { target: btnRanking })
+            await nap(10)
+            const againFresh = fetches
+            Date.now = () => realNow() + rt.RANKING_STALE_MS + 1000
+            try { mainTabs.fire('click', { target: btnRanking }); await nap(10) } finally { Date.now = realNow }
+            check('DM 🔴 選んでいるランキングをもう一度押すと、古い時だけ取る',
+                againFresh === againBase && fetches === againBase + 1, `${againBase} → ${againFresh} → ${fetches}`)
+            // 更新ボタンの取得の間にフォロー中へ戻ったら、サムネのまとめての取り直しをしない
+            let slowRelease = null
+            fetchImpl = () => new Promise((res) => { slowRelease = () => res(parsed) })
+            const afterBefore = manualAfter
+            const mp = tab.manualRefresh()
+            await nap(0)
+            mainTabs.fire('click', { target: btnFollow })
+            if (slowRelease) slowRelease()
+            await settle(mp)
+            fetchImpl = async () => parsed
+            check('DM 🔴 更新ボタンの取得の間にフォロー中へ戻ったら、ランキングのサムネをまとめて取り直さない',
+                manualAfter === afterBefore, `${afterBefore} → ${manualAfter}`)
+            // 止めた後
+            mainTabs.fire('click', { target: btnRanking })
+            await settle(tab.refresh())
+            let lateRelease = null
+            fetchImpl = () => new Promise((res) => { lateRelease = () => res(parse(props({ ranking: { userPrograms: [userSeed(9)], officialAndChannelPrograms: [] } }))) })
+            const lateP = tab.refresh()
+            await nap(0) // 取得が始まってから止める
+            tab.stop()
+            if (lateRelease) lateRelease()
+            await settle(lateP)
+            const afterStop = fetches
+            await settle(tab.refresh())
+            check('DM 🔴 止めた後は遅れて返った結果を描かず、取りにも行かない（拡張の無効化・連携を切った時）',
+                rc.children.map((x) => x.id).join(',') === 'r352051,r352052,r352053' && fetches === afterStop && !tab.isActive(),
+                rc.children.map((x) => x.id).join(','))
+            tab.resume()
+            await settle(tab.refresh())
+            check('DM 🔴 再開すれば、また取れる（後始末の後にページが生きていた時・開いた時に再開する）',
+                tab.isActive() && fetches === afterStop + 1, `${afterStop} → ${fetches}`)
+            // 一覧が無い時の失敗は知らせる
+            const tab2 = rt.createRankingTab({
+                fetchRanking: async () => ({ ok: false }), loadingImageURL: 'l.gif', intervalMs: () => null, canFetch: () => true,
+                setLoading: () => {}, onContainerChange: () => {}, applyCardWidth: () => {},
+                saveMainTab: () => {}, saveKind: () => {},
+            })
+            tab2.setState({ main: 'ranking' })
+            await settle(tab2.refresh())
+            check('DM 一度も取れていない時の失敗は知らせる（「取得できませんでした」）', err.hidden === false && err.textContent === rt.RANKING_ERROR_TEXTS.none, err.textContent)
+            // 間隔
+            let ticks = 0
+            const tab3 = rt.createRankingTab({
+                fetchRanking: async () => { ticks++; return parsed }, loadingImageURL: 'l.gif', intervalMs: () => 30, canFetch: () => true,
+                setLoading: () => {}, onContainerChange: () => {}, applyCardWidth: () => {},
+                saveMainTab: () => {}, saveKind: () => {},
+            })
+            tab3.setState({ main: 'ranking' })
+            tab3.restartTimer()
+            await nap(140)
+            const ticksVisible = ticks
+            document.hidden = true
+            await nap(100)
+            const ticksHidden = ticks
+            document.hidden = false
+            tab3.stop()
+            const ticksAtStop = ticks
+            await nap(80)
+            check('DM 自動更新の間隔で取り直し、止めたら止まる', ticksVisible >= 2 && ticks === ticksAtStop, `${ticksVisible} → ${ticks}`)
+            check('DM 🔴 裏タブでは定期に取らない（開いた時は取る＝下の配線）', ticksHidden === ticksVisible, `${ticksVisible} → ${ticksHidden}`)
+            let offTicks = 0
+            const tab4 = rt.createRankingTab({
+                fetchRanking: async () => { offTicks++; return parsed }, loadingImageURL: 'l.gif', intervalMs: () => null, canFetch: () => true,
+                setLoading: () => {}, onContainerChange: () => {}, applyCardWidth: () => {},
+                saveMainTab: () => {}, saveKind: () => {},
+            })
+            tab4.setState({ main: 'ranking' })
+            tab4.restartTimer()
+            await nap(80)
+            tab4.stop()
+            check('DM 自動更新が OFF なら定期には取らない（開いた時と更新ボタンだけ）', offTicks === 0)
+            // 取ったら次の定期をそこから数え直す（2026-12-20 の2回目のレビュー: 開いた直後・更新ボタンの直後に定期がもう一度取っていた）。
+            // 時間で待たず、張り直しを数える。
+            {
+                const realSI = globalThis.setInterval
+                const realCI = globalThis.clearInterval
+                let created = 0
+                let cleared = 0
+                globalThis.setInterval = (fn, ms) => { created++; return realSI(fn, ms) }
+                globalThis.clearInterval = (id) => { cleared++; return realCI(id) }
+                try {
+                    const mk = (intervalMs) => rt.createRankingTab({
+                        fetchRanking: async () => parsed, loadingImageURL: 'l.gif', intervalMs, canFetch: () => true,
+                        setLoading: () => {}, onContainerChange: () => {}, applyCardWidth: () => {},
+                        saveMainTab: () => {}, saveKind: () => {},
+                    })
+                    const tab5 = mk(() => 100000)
+                    tab5.setState({ main: 'ranking' })
+                    tab5.restartTimer()
+                    const c0 = created
+                    const x0 = cleared
+                    await settle(tab5.manualRefresh())
+                    check('DM 🔴 取ったら次の定期をそこから数え直す（開いた直後・更新ボタンの直後に、定期がもう一度取らない）',
+                        c0 >= 1 && created === c0 + 1 && cleared === x0 + 1, `張り ${c0}→${created}・外し ${x0}→${cleared}`)
+                    tab5.stop()
+                    const tab6 = mk(() => null)
+                    tab6.setState({ main: 'ranking' })
+                    tab6.restartTimer()
+                    const c1 = created
+                    await settle(tab6.refresh())
+                    check('DM 自動更新が OFF なら、取っても定期を張らない', created === c1, `${c1} → ${created}`)
+                    tab6.stop()
+                } finally {
+                    globalThis.setInterval = realSI
+                    globalThis.clearInterval = realCI
+                }
+            }
+            tab2.stop()
+        } finally {
+            dom.restore()
+        }
+    }
+
+    // サムネの更新は器を選べ、ランキングの器でも動くサムネへ給餌する（2026-12-20 利用者「動くサムネは反映されませんか」）
+    {
+        const { installMockDom } = await import('./mock-dom.mjs')
+        const sbR = await import('../src/render/sidebar.js')
+        const dom = installMockDom()
+        let ingested = 0
+        sbR.setAnimThumbnailFeed({ isEnabled: () => true, ingest: () => { ingested++; return Promise.resolve(null) } })
+        try {
+            const rc = document.createElement('div')
+            rc.id = 'rankingProgramContainer'
+            dom.root.appendChild(rc)
+            const shot = 'https://asset2.dlive.nicovideo.jp/5e22/1/screenshot/123/thumbnail-352x198/screenshot.jpg'
+            const info = { id: 'lv352051', title: 't', providerType: 'user', contentOwner: { id: 'u', name: 'n', icon: 'https://icon/1.png' },
+                liveScreenshotThumbnailUrls: { middle: shot }, thumbnailUrl: shot, isMemberOnly: false, onAirTime: { beginAt: new Date().toISOString() } }
+            const card = sbR.makeProgramElement(info, 'l.gif')
+            card.id = 'r352051'
+            rc.appendChild(card)
+            const img = card.querySelector('.program_thumbnail_img')
+            delete img.dataset.freshAt
+            const run = (opts) => new Promise((resolve) => sbR.updateThumbnailsFromStorage([{ ...info, id: 'r352051' }], { ...opts, onlyIds: new Set(['r352051']), onSettled: resolve }))
+            img.dataset.lastSuccessAt = '0'
+            await Promise.race([run({ force: true }), nap(500)])
+            const noContainer = img.dataset.lastSuccessAt
+            check('DM （空振り防止）器を渡さなければランキングの器のカードは更新しない（フォロー中の器だけ）',
+                noContainer === '0' && ingested === 0, `${noContainer} / 給餌 ${ingested}`)
+            await Promise.race([run({ force: true, container: rc }), nap(500)])
+            await nap(20)
+            check('DM 🔴 サムネの更新に器を渡すと、その器のカードを更新する',
+                Number(img.dataset.lastSuccessAt) > 0, `${img.dataset.lastSuccessAt}`)
+            check('DM 🔴 ランキングの器でも動くサムネへ給餌する（ランキングのカードも動く）', ingested >= 1, `${ingested} 回`)
+        } finally {
+            sbR.setAnimThumbnailFeed(null)
+            dom.restore()
+        }
+    }
+
+    // --- (3) 両ページの配線 ---
+    const rd = (f) => stripComments(readFileSync(new URL('../src/' + f, import.meta.url), 'utf8'))
+    const mn = rd('main.js')
+    const um = rd('managers/UpdateManager.js')
+    const kp = rd('kickPage.js')
+    const shellSrc = readFileSync(new URL('../src/render/sidebar.js', import.meta.url), 'utf8')
+    const { MAIN_TABS } = await import('../src/ui/rankingTab.js')
+    check('DM 見出しがタブ（data-main-tab の値は MAIN_TABS・件数はフォロー中のタブの中）・ランキングの器がある',
+        MAIN_TABS.every((t) => shellSrc.includes(`class="main_tab${t === 'follow' ? ' is-active' : ''}" data-main-tab="${t}"`))
+        && shellSrc.includes('<div id="rankingProgramContainer"></div>') && shellSrc.includes('<div id="sidebar_container" data-main-tab="follow">')
+        // 見出しとタブを1つにした（利用者・2026-12-20）: タブは見出しの中・件数はフォロー中のタブの中
+        && shellSrc.indexOf('<div id="mainTabs"') > shellSrc.indexOf('<div class="sidebar_header">')
+        && shellSrc.indexOf('<div id="mainTabs"') < shellSrc.indexOf('<div class="sidebar_body">')
+        && /data-main-tab="follow"[^>]*>フォロー中<span id="program_count"><\/span><\/button>/.test(shellSrc)
+        && !shellSrc.includes('フォロー中の番組ページへ')
+        && shellSrc.includes('<div id="ranking_error" hidden>'))
+    check('DM ランキングの種類のボタンの値は rankingSource の RANKING_KINDS',
+        rs.RANKING_KINDS.every((k) => shellSrc.includes(`data-ranking-kind="${k}"`)) && rs.RANKING_KINDS.join(',') === 'user,official')
+    const { optionKeys } = await import('../src/config/constants.js')
+    check('DM 🔴 上のタブと種類を保存する（optionKeys・両ページの既定）',
+        optionKeys.includes('sidebarMainTab') && optionKeys.includes('rankingKind')
+        && /sidebarMainTab: 'follow',/.test(mn) && /rankingKind: 'user',/.test(mn) && /sidebarMainTab: 'follow',/.test(kp) && /rankingKind: 'user',/.test(kp))
+    const iCreate = mn.indexOf('rankingTab = createRankingTab({')
+    const iLoop = mn.indexOf('updateManager.startThumbnailLoop();')
+    check('DM 🔴 ニコ生ページはループを起こす前に部品を作って UpdateManager に渡す',
+        iCreate > 0 && iCreate < iLoop && /fetchRanking: \(\) => fetchRankingViaPage\(\),/.test(mn)
+        && /rankingTab\.setState\(\{ main: options\.sidebarMainTab, kind: options\.rankingKind \}\);\s*\n\s*rankingTab\.attach\(\);\s*\n\s*rankingTab\.restartTimer\(\);\s*\n\s*updateManager\.rankingTab = rankingTab;/.test(mn)
+        && mn.indexOf('updateManager.rankingTab = rankingTab;') < iLoop)
+    check('DM ニコ生ページ: 更新ボタン・開いた時・間隔の変更・後始末',
+        /if \(rankingTab && rankingTab\.isActive\(\)\) \{\s*\n\s*await rankingTab\.manualRefresh\(\);\s*\n\s*return;\s*\n\s*\}\s*\n\s*if \(appState\.isLoading\(\)\)/.test(mn)
+        && /performManualUpdate\(\);\s*\n\s*if \(rankingTab\) rankingTab\.refreshIfStale\(\);/.test(mn)
+        && /needsRestart = true;\s*\n\s*if \(rankingTab\) rankingTab\.restartTimer\(\);/.test(mn)
+        && /updateManager\.destroySidebarLoop\(\);\s*\n\s*if \(rankingTab\) rankingTab\.stop\(\);/.test(mn))
+    const updThumb = um.slice(um.indexOf('updateThumbnail(force, onComplete, onlyIds, onSettled) {'), um.indexOf('_thumbProgramInfos() {'))
+    check('DM 🔴 ニコ生ページのサムネ（ループの1枚・手動更新の全件）は、ランキングを開いている間ランキングの器を更新する',
+        /_thumbContainer\(\) \{\s*\n\s*if \(this\.rankingTab && this\.rankingTab\.isActive\(\)\) return this\.rankingTab\.container\(\);/.test(um)
+        && /_thumbUpdateOne\(id, onSettled\) \{\s*\n\s*this\.updateThumbnail\(false, null, new Set\(\[id\]\), onSettled\);/.test(um)
+        && /if \(this\.rankingTab && this\.rankingTab\.isActive\(\)\) \{\s*\n\s*updateThumbnailsFromStorage\(this\.rankingTab\.thumbInfos\(\), \{\s*\n\s*force: !!force, onComplete, onlyIds, onSettled, container: this\.rankingTab\.container\(\),\s*\n/.test(updThumb)
+        && updThumb.indexOf('this.rankingTab.isActive()') < updThumb.indexOf('this._thumbProgramInfos()')
+        && updThumb.indexOf('this._isBackgroundTab()') < updThumb.indexOf('this.rankingTab.isActive()'),
+        '⚠️ 裏タブ・差し替え中の守りの後で分かれること（開いた直後のランキングのサムネが1周期古いままだった・レビュー）')
+    check('DM 🔴 kick.com の全件の取り直しも見えている器（ランキングを開いていればランキング）',
+        /if \(rankingTab\.isActive\(\)\) \{\s*\n\s*updateThumbnailsFromStorage\(rankingTab\.thumbInfos\(\), \{ force: true, container: rankingTab\.container\(\) \}\)/.test(fnBodyOf(kp, 'function refreshAllThumbsNow()')))
+    check('DM 🔴 裏タブで開いた時もランキングを取る（canFetch は裏タブを見ない・両ページ）',
+        /canFetch: \(\) => appState\.sidebar\.isOpen && checkExtensionAlive\(\),/.test(mn) && /canFetch: \(\) => isActive && isOpen && extensionAlive\(\),/.test(kp))
+    check('DM ニコ生ページは開いた時にランキングを再開する（後始末の後もページが生きていた時）・フォロー中の更新中の表示を消さない',
+        /if \(!checkExtensionAlive\(\)\) return;\s*\n\s*if \(rankingTab\) rankingTab\.resume\(\);/.test(mn)
+        && /setLoading: \(on\) => \{ if \(on \|\| !appState\.isLoading\(\)\) setReloadButtonLoading\(on\); \},/.test(mn)
+        && /setLoading: \(on\) => \{ if \(on \|\| !isRefreshing\) setReloadButtonLoading\(on\) \},/.test(kp))
+    const storageSrc = stripComments(readFileSync(new URL('../src/services/storage.js', import.meta.url), 'utf8'))
+    check('DM 🔴 選んだタブと種類は、別のタブの設定の保存で上書きしない（UI の状態として保存から外す）',
+        /const UI_STATE_KEYS = \[[^\]]*'sidebarMainTab'[^\]]*'rankingKind'[^\]]*\]/.test(storageSrc))
+    const iSet = kp.indexOf('if (!sidebarInserted) rankingTab.setState({ main: options.sidebarMainTab, kind: options.rankingKind })')
+    const iOpen = kp.indexOf('setOpen(sidebarInserted ? isOpen : shouldOpenSidebarAtStart(options), { save: false })')
+    const iWire = kp.indexOf('wireControls(root)\n') >= 0 ? kp.indexOf('wireControls(root)\n') : kp.indexOf('wireControls(root)\r\n')
+    const iAttach = kp.indexOf('rankingTab.attach()')
+    check('DM 🔴 kick.com: 最初の差し込みでは開く前に保存したタブを当て、差し込むたびに配線し直す',
+        iSet > 0 && iSet < iOpen && iWire > iOpen && iAttach > iWire, `${iSet} / ${iOpen} / ${iWire} / ${iAttach}`)
+    check('DM kick.com: 開いた時・更新ボタン・間隔の変更・起動・後始末（無効化と連携を切った時）',
+        /else refreshPrograms\(\)\s*\n\s*rankingTab\.refreshIfStale\(\)/.test(kp)
+        && /reload\.addEventListener\('click', \(\) => \(rankingTab\.isActive\(\) \? rankingTab\.manualRefresh\(\) : manualRefresh\(\)\)\)/.test(kp)
+        && /startTimer\(\)\s*\n\s*rankingTab\.restartTimer\(\)/.test(kp)
+        && /startThumbLoop\(\)\s*\n\s*rankingTab\.restartTimer\(\)/.test(kp)
+        && /function stopOnInvalidated\(\) \{\s*\n\s*rankingTab\.stop\(\)/.test(kp)
+        && /refreshGen\+\+\s*\n\s*rankingTab\.stop\(\)/.test(kp))
+    check('DM 🔴 kick.com のサムネのループも、ランキングを開いている間ランキングの器を更新する',
+        /_thumbContainer: \(\) => \(rankingTab\.isActive\(\) \? rankingTab\.container\(\) : document\.getElementById\('liveProgramContainer'\)\)/.test(kp)
+        && /updateThumbnailsFromStorage\(rankingTab\.thumbInfos\(\), \{\s*\n\s*onlyIds: new Set\(\[id\]\), onSettled, container: rankingTab\.container\(\),\s*\n/.test(kp))
+    // 動くサムネはランキングの器でもホバーで動き、ランキングのカードのコマを片付けで捨てない
+    {
+        const { installMockDom } = await import('./mock-dom.mjs')
+        const at = await import('../src/render/animatedThumbnail.js')
+        const dom = installMockDom()
+        try {
+            const rc2 = document.createElement('div')
+            rc2.id = 'rankingProgramContainer'
+            dom.root.appendChild(rc2)
+            at.setAnimatedThumbnailEnabled(true)
+            check('DM 🔴 動くサムネのホバーはランキングの器にも付く（フォロー中の器だけだとランキングで動かない）',
+                !!(rc2._listeners.mouseover && rc2._listeners.mouseover.length) && !!(dom.container._listeners.mouseover && dom.container._listeners.mouseover.length))
+            at.setAnimatedThumbnailEnabled(false)
+            check('DM 止めればランキングの器のホバーも外す', !(rc2._listeners.mouseover && rc2._listeners.mouseover.length))
+            // 絵を隠した番組（センシティブ・ミュート）はホバーしても動かさない。保存したコマを読みに行くかで見る（2026-12-20 の2回目のレビュー）
+            const calls = []
+            const hadChrome = Object.prototype.hasOwnProperty.call(globalThis, 'chrome')
+            const oldChrome = globalThis.chrome
+            globalThis.chrome = { runtime: { id: 'x', sendMessage: async (m) => { calls.push(m && m.type); return { ok: true, record: null } } } }
+            // 偽の DOM には document.contains が無い（再生の入口 tryStartAnim が使う）。偽 DOM の都合なのでここで足す
+            const oldContains = document.contains
+            document.contains = () => true
+            try {
+                at.setAnimatedThumbnailEnabled(true)
+                const mkCard = (id, masked) => {
+                    const c = document.createElement('div')
+                    c.className = 'program_container'
+                    c.id = id
+                    if (masked) c.setAttribute('data-masked', masked)
+                    const t = document.createElement('div')
+                    t.className = 'program_thumbnail'
+                    c.appendChild(t)
+                    rc2.appendChild(c)
+                    return t
+                }
+                const tMasked = mkCard('r111', 'muted')
+                const tOpen = mkCard('r222', '')
+                calls.length = 0
+                rc2.fire('mouseover', { target: tMasked })
+                await nap(5)
+                const loadsMasked = calls.filter((t) => t === 'frames:load').length
+                rc2.fire('mouseover', { target: tOpen })
+                await nap(5)
+                const loadsOpen = calls.filter((t) => t === 'frames:load').length - loadsMasked
+                check('DM 🔴 絵を隠した番組（センシティブ・ミュート）はホバーしても動かさない（保存したコマを読みにも行かない）',
+                    loadsMasked === 0 && loadsOpen === 1, `隠した ${loadsMasked}・隠していない ${loadsOpen}`)
+            } finally {
+                at.setAnimatedThumbnailEnabled(false)
+                document.contains = oldContains
+                if (hadChrome) globalThis.chrome = oldChrome
+                else delete globalThis.chrome
+            }
+        } finally {
+            at.teardownAnimatedThumbnails()
+            dom.restore()
+        }
+        const atSrc = stripComments(readFileSync(new URL('../src/render/animatedThumbnail.js', import.meta.url), 'utf8'))
+        const pruneBody = atSrc.slice(atSrc.indexOf('function pruneAbsentBuffers()'), atSrc.indexOf('function releaseBuffer('))
+        const releaseBody = atSrc.slice(atSrc.indexOf('function releaseBuffer('), atSrc.indexOf('function flushPendingRevokes('))
+        const { animatedThumbnailPersistCleanupIntervalMs } = await import('../src/config/constants.js')
+        check('DM 🔴 絵を隠した番組のコマは片付けで手放す（data-masked のカードは「ある」に数えない）',
+            /if \(card\.id && !card\.hasAttribute\('data-masked'\)\) presentIds\.add\(card\.id\)/.test(pruneBody))
+        check('DM 🔴 保存したコマの掃除は定期にも（5分・開いた時だけだと上限を超えて増え続けた）・手放した番組は送り済みの記録も捨てる',
+            /if \(Date\.now\(\) - lastCleanupAt >= PERSIST_CLEANUP_INTERVAL_MS\) \{\s*\n\s*lastCleanupAt = Date\.now\(\)\s*\n\s*cleanupFrames\(PERSIST_TTL_MS, PERSIST_MAX_ENTRIES\)/.test(pruneBody)
+            && animatedThumbnailPersistCleanupIntervalMs === 300000 && /forgetSentFrames\(id\)/.test(releaseBody))
+        check('DM 🔴 消えたカードのコマの片付けは両方の器を見る（フォロー中だけだと、ランキングのコマを20秒ごとに捨てる）',
+            /const CONTAINER_IDS = \['liveProgramContainer', 'rankingProgramContainer'\]/.test(atSrc)
+            && /for \(const container of containers\)/.test(pruneBody) && !/getElementById\('liveProgramContainer'\)/.test(atSrc))
+    }
+    check('DM 🔴 kick.com は SW から HTML を受け取り、同じ読み方（parseRankingHtml）で読む',
+        /chrome\.runtime\.sendMessage\(\{ type: 'nico:ranking' \}\)/.test(kp) && /return parseRankingHtml\(res\.html\)/.test(kp)
+        && /fetchRanking: \(\) => fetchRankingViaSw\(\),/.test(kp))
+    const css = readFileSync(new URL('../src/styles/main.css', import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, ' ')
+    check('DM 🔴 出し分けは CSS（ランキングの時はフォロー中の器・ニコ生｜Kick・案内を隠す／フォロー中の時はランキングを隠す）',
+        /#sidebar_container\[data-main-tab="ranking"\] #liveProgramContainer,/.test(css) && /#sidebar_container\[data-main-tab="ranking"\] #serviceTabs,/.test(css)
+        && /#sidebar_container:not\(\[data-main-tab="ranking"\]\) #rankingProgramContainer,/.test(css)
+        && /\.sidebar_body\.show-settings #rankingProgramContainer,/.test(css))
+    // 利用者「タブの間隔が狭い・ランキングは「公式ランキング」」（2026-12-20）。本物の Chrome で、狭い幅で言葉の途中で折れた（フォロ/ー中）・
+    // 320px でタブが縦に積まれた（タブの箱を縮める形）のを見て、今の形にした。
+    {
+        const rule = (sel) => (cssRules(css).find((r) => r.sel === sel) || { body: '' }).body
+        check('DM 見出しのタブの名前は「フォロー中」「公式ランキング」',
+            /data-main-tab="ranking"[^>]*>公式ランキング<\/button>/.test(shellSrc))
+        check('DM 🔴 見出しのタブは言葉の途中で折らない（nowrap）・間隔は 6＋14＋6px・狭い時はタブ単位で次の行へ',
+            /white-space:\s*nowrap/.test(rule('.main_tab')) && /padding:\s*3px 6px/.test(rule('.main_tab'))
+            && /column-gap:\s*14px/.test(rule('.main_tabs')) && /flex-wrap:\s*wrap/.test(rule('.main_tabs')))
+        check('DM 🔴 入らない幅ではタブを1行のまま、右のアイコンを次の行の右端へ（タブの箱を縮めない）',
+            shellSrc.includes('<div class="sidebar_header_item sidebar_header_icons">') && /margin-left:\s*auto/.test(rule('.sidebar_header_icons'))
+            && shellSrc.includes('<div class="sidebar_header_item sidebar_header_tabs">') && !/flex:\s*1/.test(rule('.sidebar_header_tabs')))
+        // 利用者「ランキングの数字はもっと大きく。特に1,2,3は」（2026-12-20）。前はどれも 11px。
+        const px = (body) => Number((/font-size:\s*calc\((\d+(?:\.\d+)?)px \* var\(--nns-card-scale\)\)/.exec(body) || [])[1])
+        const base = px(rule('.program_container .program_thumbnail .rank_badge'))
+        const top3Rule = cssRules(css).find((r) => [1, 2, 3].every((n) => r.sel.includes(`.program_container[data-rank="${n}"] .program_thumbnail .rank_badge`)) && /font-size/.test(r.body))
+        const top3 = top3Rule ? px(top3Rule.body) : NaN
+        check('DM 順位の数字は 11px より大きく、1〜3位はさらに大きい（カードの倍率に合わせる）',
+            base > 11 && top3 > base, `ほか ${base}px・1〜3位 ${top3}px`)
+        // 2026-12-20 の2回目のレビュー
+        check('DM 🔴 絵を隠した番組は動くサムネの重ねも出さない・ミュートはアイコンも隠す（開いたまま隠れた時にアイコンが残っていた）',
+            /display:\s*none !important/.test(rule('.program_container[data-masked] .anim_thumb_overlay'))
+            && /visibility:\s*hidden/.test(rule('.program_container[data-masked="muted"] .provider img')))
+        check('DM どこにも当たらない見出しのリンクの規則は消した', !cssRules(css).some((r) => r.sel === '.sidebar_header_item a'))
+    }
+    {
+        const swS = stripComments(readFileSync(new URL('../static/sw.js', import.meta.url), 'utf8'))
+        check('DM 🔴 保存したコマが上限を超えたらランキングのコマから消す（古い順だけだと、更新の止まったフォロー中が先に消えた）・消した番組を返す',
+            /survivors\.sort\(\(a, b\) => \(isRankingFrameId\(b\.id\) - isRankingFrameId\(a\.id\)\) \|\| \(a\.updatedAt - b\.updatedAt\)\)/.test(swS)
+            && /function isRankingFrameId\(id\) \{\s*\n\s*return \/\^r\\d\+\$\/\.test\(String\(id\)\)/.test(swS)
+            && /return \{ ok: true, deleted \}/.test(swS) && /deleted\.push\(String\(survivors\[i\]\.id\)\)/.test(swS) && /deleted\.push\(String\(cursor\.primaryKey\)\)/.test(swS))
+        // 送り手（animFrameStore.js）: 掃除の後は消えた番組だけ送り直す・手放した番組は送り済みの記録を捨てる
+        const afs = await import('../src/services/animFrameStore.js')
+        const sent = []
+        let cleanupRes = { ok: true, deleted: ['dm-a'] }
+        const hadChrome = Object.prototype.hasOwnProperty.call(globalThis, 'chrome')
+        const oldChrome = globalThis.chrome
+        globalThis.chrome = { runtime: { id: 'x', sendMessage: async (m) => {
+            sent.push(m)
+            if (m.type === 'frames:save') return { ok: true, stored: m.record.order.length }
+            if (m.type === 'frames:cleanup') return cleanupRes
+            return { ok: true }
+        } } }
+        try {
+            const rec = { frames: [{ blob: new Blob(['x'], { type: 'image/jpeg' }), sig: new Uint8Array([1, 2, 3]) }], lastSig: null, updatedAt: Date.now() }
+            const payloadOf = (id) => {
+                const m = sent.find((x) => x.type === 'frames:save' && x.id === id)
+                return m ? Object.keys(m.record.payload).length : -1
+            }
+            await afs.saveFrames('dm-a', rec)
+            await afs.saveFrames('dm-b', rec)
+            await afs.cleanupFrames(1, 1)
+            sent.length = 0
+            await afs.saveFrames('dm-a', rec)
+            await afs.saveFrames('dm-b', rec)
+            check('DM 🔴 掃除の後は消えた番組だけ送り直す（定期の掃除のたびに全カードのコマを送り直さない）',
+                payloadOf('dm-a') === 1 && payloadOf('dm-b') === 0, `消えた ${payloadOf('dm-a')}・残った ${payloadOf('dm-b')}`)
+            afs.forgetSentFrames('dm-b')
+            sent.length = 0
+            await afs.saveFrames('dm-b', rec)
+            check('DM 手放した番組は送り済みの記録も捨てる（次は全部送る）', payloadOf('dm-b') === 1, `${payloadOf('dm-b')}`)
+            cleanupRes = { ok: true }
+            await afs.cleanupFrames(1, 1)
+            sent.length = 0
+            await afs.saveFrames('dm-a', rec)
+            check('DM 何が消えたか分からない掃除の後は全部送り直す', payloadOf('dm-a') === 1, `${payloadOf('dm-a')}`)
+        } finally {
+            if (hadChrome) globalThis.chrome = oldChrome
+            else delete globalThis.chrome
+        }
+        check('DM 説明文: 自動移動はフォロー中から選ぶ（ランキングからは選ばない）・自動更新はランキングも',
+            shellSrc.includes('フォロー中の番組の先頭へ自動で移動します（ランキングからは選びません）')
+            && shellSrc.includes('ランキングを開いている時はランキングも。') && !shellSrc.includes('リストの先頭の番組へ自動で移動します'))
+        check('DM 🔴 kick.com で消されたサイドバーのカードのサムネの blob を手放す（差し込み直す時・後始末）',
+            /if \(document\.getElementById\(SIDEBAR_ROOT_ID\)\) return\s*\n\s*releaseCardBlobsIn\(sidebarRootEl\)/.test(fnBodyOf(kp, 'function insertSidebar()'))
+            && /document\.documentElement\.appendChild\(root\)\s*\n\s*sidebarRootEl = root/.test(fnBodyOf(kp, 'function insertSidebar()'))
+            && /releaseCardBlobsIn\(sidebarRootEl\)\s*\n\s*sidebarRootEl = null\s*\n\s*const root = document\.getElementById\(SIDEBAR_ROOT_ID\)\s*\n\s*if \(root\) root\.remove\(\)/.test(fnBodyOf(kp, 'function teardown()'))
+            && /for \(const card of root\.querySelectorAll\('\.program_container'\)\) releaseThumbnailBlobs\(card\)/.test(kp))
+    }
+    check('DM ランキングの器はフォロー中の器と同じ並べ方・推定同接は出さない',
+        /#liveProgramContainer,\s*#rankingProgramContainer \{/.test(css)
+        && /#rankingProgramContainer \.program_container \.program_thumbnail \.viewer_overlay \{\s*display: none !important;/.test(css))
+    const layoutSrc = readFileSync(new URL('../src/ui/layout.js', import.meta.url), 'utf8')
+    check('DM カードの倍率と経過時間の書き直しはランキングの器にも',
+        /for \(const id of \['liveProgramContainer', 'rankingProgramContainer'\]\)/.test(layoutSrc)
+        && /for \(const id of \['liveProgramContainer', 'rankingProgramContainer'\]\)/.test(shellSrc))
+}
+
+/**
  * DJ: ニコ生ページと kick.com ページの違いを無くす（2026-12-02・利用者依頼「すべて直してください」）。
  *
  * 棚卸しの表は doc/09 項目DJ。違いの多くは「片方にだけ書いた」写し漏れだったので、
@@ -4300,7 +4938,8 @@ async function pageParityGroup() {
         /_isSidebarOpen: \(\) => isOpen,/.test(hostSrc) && /_isBackgroundTab: \(\) => !!document\.hidden,/.test(hostSrc)
         && /_thumbIsAlive: \(\) => extensionAlive\(\),/.test(hostSrc) && /_thumbIsManualUpdating: \(\) => manualRefreshing,/.test(hostSrc)
         && /_currentThumbCycleMs: \(\) => nicoThumbCycleMs\(\),/.test(hostSrc)
-        && /_thumbContainer: \(\) => document\.getElementById\('liveProgramContainer'\),/.test(hostSrc))
+        // 2026-12-20: ランキングのタブを開いている間はランキングの器（doc/09 項目DM）
+        && /_thumbContainer: \(\) => \(rankingTab\.isActive\(\) \? rankingTab\.container\(\) : document\.getElementById\('liveProgramContainer'\)\),/.test(hostSrc))
     check('DJ-6 🔴 kick.com の1枚の更新は onlyIds で絞り、Kick をデータに足す（素の URL へ戻さない）',
         /updateThumbnailsFromStorage\(withKickPrograms\(stored\), \{ onlyIds: new Set\(\[id\]\), onSettled \}\)/.test(hostSrc)
         && /return lastKickPrograms\.length \? stored\.concat\(lastKickPrograms\) : stored/.test(fnBody(kpc, 'function withKickPrograms(stored)'))
@@ -4772,7 +5411,8 @@ async function pageParityGroup() {
     // --- DJ-5: 更新ボタン・開いた時はサムネも取り直す ---
     const manual = fnBody(kpc, 'async function manualRefresh()')
     check('DJ-5 🔴 更新ボタンと開いた時は手動更新（リスト＋サムネ）',
-        /reload\.addEventListener\('click', \(\) => manualRefresh\(\)\)/.test(kpc)
+        // 2026-12-20: ランキングを開いている時はランキングを取り直す（フォロー中の時は今までどおり手動更新・doc/09 項目DM）
+        /reload\.addEventListener\('click', \(\) => \(rankingTab\.isActive\(\) \? rankingTab\.manualRefresh\(\) : manualRefresh\(\)\)\)/.test(kpc)
         && /function setOpen\(open, \{ save = true, manual = save \} = \{\}\)/.test(kpc)
         && /if \(manual\) manualRefresh\(\)\s*\n\s*else refreshPrograms\(\)/.test(kpc))
     check('DJ-5 🔴 起動時・SPA の差し込み直し（insertSidebar）はリストだけ（全サムネの取り直しと位相の後ろ倒しをしない）',
@@ -6776,7 +7416,8 @@ async function serviceTabs() {
     // --- 余白（見出し→タブ→リスト） ---
     // 🔴 margin で組むと兄弟間で相殺し、足し算にならない。padding で持つこと。
     const body = rules.find((r) => r.sel === '.sidebar_body')
-    const list = rules.find((r) => r.sel === '#liveProgramContainer')
+    // 2026-12-20: ランキングの器と同じ指定に並べた（#liveProgramContainer, #rankingProgramContainer）。選択子の中に名前がある規則を取る。
+    const list = rules.find((r) => r.sel.split(',').map((x) => x.trim()).includes('#liveProgramContainer') && /padding-top/.test(r.body))
     const header = rules.find((r) => r.sel === '.sidebar_header')
     // ⚠️ 単位なしの `0` も拾うこと。`px` を必須にすると `margin-bottom: 0` を見落として
     //    「見つからない＝null」になり、検査が意図と逆の結果を出す（実際に一度そうなった）。
@@ -6791,6 +7432,7 @@ async function serviceTabs() {
     check('BR 余白を padding で持っている', above !== null && belowList !== null,
         `.sidebar_body ${above} / #liveProgramContainer ${belowList}`)
     // タブが無い時の見た目は従来どおり 20px。ここが変わるとタブを使わない利用者にも影響する。
+    // （2026-12-20: フォロー中｜ランキングのタブは見出しに入れたので、本文の余白はこのまま・doc/09 項目DM）
     check('BR タブ無しの時の余白は従来どおり 20px', above + belowList === 20,
         `${above} + ${belowList} = ${above + belowList}`)
     // margin ショートハンドの3つ目（下）。単位なしの 0 も混じるので、値を分解して取る。
@@ -6899,7 +7541,8 @@ async function cardSize() {
 
     // --- 中身の拡縮 ---
     const rules = cssRules(css)
-    const listRule = rules.find((r) => r.sel === '#liveProgramContainer')
+    // 2026-12-20: ランキングの器と同じ指定に並べた（doc/09 項目DM）。選択子の中に名前がある規則を取る。
+    const listRule = rules.find((r) => r.sel.split(',').map((x) => x.trim()).includes('#liveProgramContainer') && /--nns-card-scale/.test(r.body))
     check('BS 倍率の CSS 変数に既定 1 がある',
         !!listRule && /--nns-card-scale:\s*1\s*;/.test(listRule.body),
         'JS が入れなかった時に従来どおりにならない')
@@ -8691,6 +9334,11 @@ async function syncRender() {
         // 権限を外した直後に Kick のカードだけ撤去する。
         // 次の更新周期でも消えるが、それだと最大120秒残って「無効にしたのに消えない」に見える
         'optionsHandler.js .remove()',
+        // ランキングの器の差し替え（ランキングの唯一の描画地点・doc/09 項目DM）。フォロー中の器には触らない
+        'rankingTab.js .replaceChildren(',
+        // ランキングのカードの中の印（隠した理由・フォロー中）を外す。カードの増減ではない
+        'rankingTab.js .remove()',
+        'rankingTab.js .remove()',
     ].sort()
     const found = mutations.slice().sort()
     const missing = ALLOWED_MUTATIONS.filter((m) => !found.includes(m))
@@ -9173,6 +9821,7 @@ if (real) {
     await kickStyleParityGroup()
     await pageParityGroup()
     await watchCountGroup()
+    await rankingGroup()
     await taintedFrameNotFed()
     await watchPointsResetGroup()
     await elapsedTimeGroup()

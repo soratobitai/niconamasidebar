@@ -2,6 +2,9 @@ export const notifyboxAPI = 'https://papi.live.nicovideo.jp/api/relive/notifybox
 // 番組詳細API。フォローAPIがライブサムネを返さない番組（配信者が固定画像を設定）だけに使い、
 // liveScreenshotThumbnailUrls（ライブスクショ）を補完する。全番組には叩かない（＝旧方式の重さを避ける）。
 export const liveInfoAPI = 'https://api.cas.nicovideo.jp/v1/services/live/programs';
+// ニコ生公式のランキング（放送中）のページ。一覧は HTML に埋め込まれている（services/rankingSource.js・doc/09 項目DM）。
+// ⚠️ static/sw.js の NICO_RANKING_URL と同じ値にすること（SW はバンドルされないので写しを持つ）。
+export const rankingPageUrl = 'https://live.nicovideo.jp/ranking';
 export const watchPageBaseUrl = 'https://live.nicovideo.jp/watch/'; // ニコ生視聴ページのベースURL（末尾に lv 番号 or 数値ID）
 
 // 来場者数を早く・細かく取るためのAPI（doc/09 項目CT）。`{lv}/statistics` を足して使う。
@@ -186,6 +189,9 @@ export const optionKeys = [
     'animatedThumbnail',
     'kickDisplayMode',
     'kickActiveTab',
+    // サイドバーの見出しのタブ（'follow' | 'ranking'）と、ランキングの種類（'user' | 'official'）。doc/09 項目DM
+    'sidebarMainTab',
+    'rankingKind',
     'cardSize',
     'sidebarPlacement',
     'showViewerCount',
@@ -307,6 +313,7 @@ export const animatedThumbnailPlayIntervalMs = 700;      // ホバー時の1コ�
 // 静止番組の古フレームは現在と同一なので、長めに設定して復元を効かせる（30分）。
 export const animatedThumbnailPersistTtlMs = 1800000;    // これより古い保存フレームは復元せず削除（30分）
 export const animatedThumbnailPersistMaxEntries = 300;   // 保存する番組レコード数の上限（古い順に掃除）
+export const animatedThumbnailPersistCleanupIntervalMs = 300000; // 保存フレームの掃除の間隔（5分）。ランキングは番組が入れ替わり続けるので、開いた時だけでは上限を超えて増える（doc/09 項目DM）
 
 // 定期更新で順位が入れ替わった時、カードをスライドさせる時間（ミリ秒）。
 // 入れ替わり自体は FLIP の有無に関わらず起きており、これは「瞬間移動を目で追える形にする」ためのもの。
