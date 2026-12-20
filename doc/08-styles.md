@@ -23,7 +23,10 @@
 
 | セレクタ | 役割 |
 |---------|------|
-| `.sidebar_header` / `.sidebar_header_item` / `.sidebar_header_item a` | ヘッダー行レイアウト。「フォロー中の番組」リンク＋アイコン群 |
+| `.sidebar_header` / `.sidebar_header_item` | ヘッダー行レイアウト。「フォロー中｜公式ランキング」のタブ＋アイコン群（以前は「フォロー中の番組」リンク） |
+| `.main_tabs` / `.main_tab` / `.main_tab.is-active` | 見出しのタブ（doc/09 項目DM）。見出しの文字を受け継ぎ、選んでいるほうに下線（`--sb-accent`）。件数 `#program_count` はフォロー中のタブの中。左右 6px・間 14px。🔴 `white-space: nowrap`（言葉の途中で折らない）。狭い時はタブ単位で次の行へ（`flex-wrap`） |
+| `.sidebar_header_tabs` / `.sidebar_header_icons` | タブの箱とアイコンの箱。入らない幅ではタブを1行のまま、アイコンが次の行の右端へ（`margin-left: auto`）。⚠️ タブの箱を縮める形（`flex: 1 1 0`）は 320px でタブが縦に積まれた |
+| `#sidebar_container[data-main-tab]` | フォロー中とランキングの出し分け（`display:none !important`）。描画では切り替えない |
 | `.sidebar_header_item_col` / `... img` / `...:hover img` | 更新/オプションアイコン。`filter` でグレー着色、hover で色変化 |
 | `#program_count` | 番組数バッジ（赤丸）。レイアウトシフト防止で高さ固定 |
 | `#program_count.loading` / `::before` | ローディング中はグレー＋スピナー（テキスト透明化） |
@@ -46,7 +49,9 @@
 | `.program_thumbnail` | サムネ枠（`aspect-ratio:16/9`, 角丸, 黒背景） |
 | `.program_thumbnail a` / `img` | サムネ画像（`object-fit:contain`）。`img.src`=ライブサムネ, `data-src`=静的サムネ |
 | `.program_title` | 番組タイトル（2行クランプ `-webkit-line-clamp:2`, `min-height:2.8em`） |
-| `#liveProgramContainer` | カードのラッパ（`display:flex; flex-wrap:wrap`＝多カラム対応） |
+| `#liveProgramContainer` / `#rankingProgramContainer` | カードのラッパ（`display:flex; flex-wrap:wrap`＝多カラム対応）。ランキングは別の器 |
+| `[data-masked] .anim_thumb_overlay` / `[data-masked="muted"] .provider img` | 絵を隠した番組は動くサムネの重ねも出さない（`!important`）・ミュートはアイコンも隠す（開いたまま隠れた時はカードの書き直しがアイコンを消さないため） |
+| `.rank_badge` / `.ranking_stats` / `[data-masked]` | ランキングのカード: 左上の順位（15px・1〜3位は 21px で色付き・影。どちらも `--nns-card-scale` を掛ける）・来場者数とコメント数・絵を隠した番組 |
 | `#api_error` / `#api_error a` | 一覧API失敗時のログイン導線（既定 `display:none`。失敗時に `block`） |
 
 ## 8.4 設定パネル（`#optionContainer`・サイドバー内）

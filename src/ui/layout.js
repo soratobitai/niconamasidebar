@@ -114,8 +114,11 @@ export function setProgramContainerWidth(elems, sidebarWidth) {
 	// カードの中身（アイコン・文字）の倍率。列数が変わらない幅でも見た目が変わるようにする。
 	// ⚠️ 変数を置くのはカードの親。カード側は継承で受ける。
 	//    JS が入れなくても CSS 側の既定 1 が効くので、呼ばれなくても今までどおりになる。
-	const container = document.getElementById('liveProgramContainer')
-	if (container) container.style.setProperty('--nns-card-scale', String(cardSizeDef().contentScale))
+	// ランキングの器（doc/09 項目DM）にも同じ倍率を置く。
+	for (const id of ['liveProgramContainer', 'rankingProgramContainer']) {
+		const container = document.getElementById(id)
+		if (container) container.style.setProperty('--nns-card-scale', String(cardSizeDef().contentScale))
+	}
 
 	// カード幅のみ設定する。サムネ幅は CSS の `.program_thumbnail { width: 100% }` でカードいっぱいになる。
 	// （旧コードは thumbnail に `programContainerWidth + 'px'`＝例 '50%px' という無効値を代入しており、

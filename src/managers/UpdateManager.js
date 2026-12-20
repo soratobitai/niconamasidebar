@@ -164,11 +164,14 @@ export class UpdateManager {
 
     /** カードの器。 */
     _thumbContainer() {
+        // ランキングのタブを開いている間はランキングの器（doc/09 項目DM）。見えている器だけを更新する。
+        if (this.rankingTab && this.rankingTab.isActive()) return this.rankingTab.container();
         return document.getElementById('liveProgramContainer');
     }
 
     /** 1枚の更新（読み込みが落ち着いたら onSettled）。 */
     _thumbUpdateOne(id, onSettled) {
+        // ランキングを開いている間はランキングの器（updateThumbnail が見えている器を選ぶ・doc/09 項目DM）
         this.updateThumbnail(false, null, new Set([id]), onSettled);
     }
 
@@ -847,6 +850,15 @@ export class UpdateManager {
             return;
         }
 
+        // 🔴 **見えている器を更新する**（doc/09 項目DM）。ランキングを開いている間は、手動更新（開いた時・更新ボタン）の全件の取り直しも、
+        //    ループの1枚もランキングの器。⚠️ 以前はフォロー中（見えない）を取り直し、期限はランキングのほうを先へ送っていた
+        //    ＝開いた直後のランキングのサムネが1周期古いまま、その後に一斉に替わった（2026-12-20 のレビュー）。
+        if (this.rankingTab && this.rankingTab.isActive()) {
+            updateThumbnailsFromStorage(this.rankingTab.thumbInfos(), {
+                force: !!force, onComplete, onlyIds, onSettled, container: this.rankingTab.container(),
+            });
+            return;
+        }
         const programInfos = this._thumbProgramInfos();
         if (!programInfos || programInfos.length === 0) {
             if (onComplete) onComplete();

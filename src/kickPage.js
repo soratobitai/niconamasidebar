@@ -34,6 +34,8 @@ import { mapApiProgramToInfo, fillMissingDetails } from './services/followPageSo
 import { applyLiveStatistics } from './services/liveStatistics.js'
 import { EndedProgramFilter } from './services/endedPrograms.js'
 import { mergeProgramSources, seedNewProgramsToStorage, createLiveThumbChaser } from './services/newPrograms.js'
+import { parseRankingHtml } from './services/rankingSource.js'
+import { createRankingTab } from './ui/rankingTab.js'
 import { interpretProgramInfoResponse } from './services/api.js'
 import { setupPermNotice } from './ui/permNotice.js'
 import { getOptions as getOptionsFromStorage, upsertProgramInfos, getProgramInfos, setSidebarWidth } from './services/storage.js'
@@ -70,6 +72,8 @@ const defaultOptions = {
     animatedThumbnail: 'off',
     kickDisplayMode: 'mixed',
     kickActiveTab: 'nicolive', // 'mixed'（統合）| 'nicolive' | 'kick'
+    sidebarMainTab: 'follow',  // サイドバーの見出しのタブ（'follow' | 'ranking'・doc/09 項目DM）
+    rankingKind: 'user',       // ランキングの種類（'user' | 'official'）
     // 🔴 **既定値を直書きしないこと**（main.js と同じ理由）。constants.js の default* が唯一の定義。
     cardSize: defaultCardSize,
     sidebarPlacement: SIDEBAR_PLACEMENT_DEFAULT,
@@ -112,6 +116,18 @@ let lastGridEl = null
 let dragWidth = null
 // 一度でも差し込んだか。差し込み直しでは「自動で開く」の規則を使わず、今の開閉のままにする。
 let sidebarInserted = false
+// 差し込んだサイドバー。kick.com に消された後も、中のカードが抱えるサムネの blob を手放すために覚えておく（releaseCardBlobsIn）。
+let sidebarRootEl = null
+
+/**
+ * サイドバーのカード（フォロー中・ランキング）が抱えるサムネの blob を手放す。
+ * 🔴 kick.com はページの作り替えでサイドバーごと消すことがあり、消えたカードの blob は誰も解放しない
+ *    ＝ページに居る間ずっと残る（2026-12-20 のレビュー・ランキングの分だけ増えた・doc/09 項目DM）。
+ */
+function releaseCardBlobsIn(root) {
+    if (!root) return
+    for (const card of root.querySelectorAll('.program_container')) releaseThumbnailBlobs(card)
+}
 // 最後に列数を合わせた時の表示幅。画面の大きさで表示幅が変わった時だけ列数を合わせ直す（定期の突き合わせ）。
 let lastShownWidth = 0
 // 境界線を掴んでいる最中か。掴んだまま画面外で離された等の取りこぼしを
@@ -166,6 +182,7 @@ function runtimeUrl(path) {
  */
 function insertSidebar() {
     if (document.getElementById(SIDEBAR_ROOT_ID)) return
+    releaseCardBlobsIn(sidebarRootEl) // 消された前のサイドバーの分
 
     const { sidebarHtml, sidebarLine, optionHtml } = buildSidebarShell({
         reloadImageURL: runtimeUrl('images/reload.png'),
@@ -181,6 +198,7 @@ function insertSidebar() {
     //    html 直下なら影響を受けない。
     // ⚠️ この root 自体が開閉で動く箱。中身とラインはこの中に貼り付いている（kickPage.css）。
     document.documentElement.appendChild(root)
+    sidebarRootEl = root
     // 🔴 **applyWidth / setOpen より前に立てること。**これが false だと reservedWidth() が 0 を返し、
     //    ページが一切寄らない（＝ハンドルがコンテンツに被ったままになる）。
     isActive = true
@@ -197,6 +215,9 @@ function insertSidebar() {
     // **設定を「ON（常に開く）」にしても効かなかった**（記憶と同じ動きになっていた）。
     // 🔴 **差し込み直しは今の開閉のまま**（2026-12-02 の3回目のレビュー）。「自動で開く」の規則は起動時だけのもの。
     //    以前は差し込み直すたびに起動時の規則で開閉し、利用者が開いたサイドバーが閉じる（またはその逆）ことがあった。
+    // ランキングのタブ（doc/09 項目DM）。**最初の差し込みでは開く前に**保存してあったタブを当てる
+    // （後だと、ランキングを開いていた人が開いた時に取りに行かない）。差し込み直しは部品が覚えている状態のまま。
+    if (!sidebarInserted) rankingTab.setState({ main: options.sidebarMainTab, kind: options.rankingKind })
     setOpen(sidebarInserted ? isOpen : shouldOpenSidebarAtStart(options), { save: false })
     sidebarInserted = true
     wireControls(root)
@@ -206,6 +227,8 @@ function insertSidebar() {
     // 🔴 差し込み直した時に更新が走っていたら、新しいボタンも更新中の見た目にする（2026-12-02 の4回目のレビュー）。
     //    しないと、押せるのに何も起きないボタンになる（更新中は手動更新が素通りする）。
     if (isRefreshing) setReloadButtonLoading(true)
+    // 🔴 ランキングのタブも差し込み直すたびに呼ぶ（doc/09 項目DM）。新しい器のタブを配線し直し、今の状態と覚えている一覧を当てる。
+    rankingTab.attach()
 }
 
 /**
@@ -542,6 +565,8 @@ function setOpen(open, { save = true, manual = save } = {}) {
     if (isOpen) {
         if (manual) manualRefresh()
         else refreshPrograms()
+        // ランキングを開いていて古ければ取り直す（doc/09 項目DM）
+        rankingTab.refreshIfStale()
     }
 }
 
@@ -613,7 +638,8 @@ function wireControls(root) {
     if (toggle) toggle.addEventListener('click', () => setOpen(!isOpen))
 
     const reload = root.querySelector('#reload_programs')
-    if (reload) reload.addEventListener('click', () => manualRefresh())
+    // ランキングを開いている時は、ランキングを取り直す（見えているものを更新する・doc/09 項目DM）
+    if (reload) reload.addEventListener('click', () => (rankingTab.isActive() ? rankingTab.manualRefresh() : manualRefresh()))
 
     enableSidebarLineDrag(root)
 
@@ -1118,6 +1144,11 @@ async function manualRefresh() {
 function refreshAllThumbsNow() {
     if (!isOpen || document.hidden) return
     if (!extensionAlive()) return
+    // 🔴 **見えている器を取り直す**（doc/09 項目DM）。ランキングを開いている時はランキングの器（ニコ生ページの updateThumbnail と同じ）。
+    if (rankingTab.isActive()) {
+        updateThumbnailsFromStorage(rankingTab.thumbInfos(), { force: true, container: rankingTab.container() })
+        return
+    }
     const stored = getProgramInfos() || []
     const infos = withKickPrograms(stored)
     if (!infos.length) return
@@ -1157,7 +1188,8 @@ const thumbHost = {
     _currentThumbCycleMs: () => nicoThumbCycleMs(),
     _thumbIsAlive: () => extensionAlive(),
     _thumbIsManualUpdating: () => manualRefreshing,
-    _thumbContainer: () => document.getElementById('liveProgramContainer'),
+    // ランキングのタブを開いている間はランキングの器（doc/09 項目DM）。見えている器だけを更新する。
+    _thumbContainer: () => (rankingTab.isActive() ? rankingTab.container() : document.getElementById('liveProgramContainer')),
     // 返り値は「1枚の更新でもそのまま使える保存データ」（共通のループが _thumbUpdateOne へ渡す）。
     // 追撃しない時は、ここで読んだものをそのまま使う（1枚につき保存データを1回だけ読む）。
     // 🔴 **追撃した時は返さない**（2026-12-02 のレビュー）。追撃は時間がかかりうるので、その間に保存データが新しくなる。
@@ -1172,12 +1204,61 @@ const thumbHost = {
         return undefined
     },
     _thumbUpdateOne: (id, onSettled, prepared) => {
+        if (rankingTab.isActive()) {
+            // ランキングの番組は storage に入れていない。ランキングの部品が持つ番組（id はカードの id）で描く。
+            updateThumbnailsFromStorage(rankingTab.thumbInfos(), {
+                onlyIds: new Set([id]), onSettled, container: rankingTab.container(),
+            })
+            return
+        }
         const stored = prepared || getProgramInfos() || []
         updateThumbnailsFromStorage(withKickPrograms(stored), { onlyIds: new Set([id]), onSettled })
     },
 }
 initThumbLoopState(thumbHost)
 installThumbLoop(thumbHost)
+
+/**
+ * ランキングを SW 経由で取る（kick.com からはニコ生へ直接取りに行けない・doc/09 項目DM）。
+ * 🔴 読み方はニコ生ページと同じ1つ（rankingSource.js の parseRankingHtml）。SW は HTML をそのまま返すだけ。
+ */
+async function fetchRankingViaSw() {
+    let res
+    try {
+        res = await chrome.runtime.sendMessage({ type: 'nico:ranking' })
+    } catch (e) {
+        return { ok: false, reason: 'network' }
+    }
+    if (!res || res.ok !== true || typeof res.html !== 'string') return { ok: false, reason: (res && res.reason) || 'network' }
+    return parseRankingHtml(res.html)
+}
+
+// ランキングのタブ（doc/09 項目DM）。**部品はニコ生ページと共通**（ui/rankingTab.js）で、ここは口だけ。
+const rankingTab = createRankingTab({
+    fetchRanking: () => fetchRankingViaSw(),
+    loadingImageURL: runtimeUrl('images/loading.gif'),
+    intervalMs: () => autoUpdateIntervalMs(options),
+    // ⚠️ 裏タブかは見ない（部品が定期の時だけ見る）。裏タブで開いた時も取らないと、表に戻った時に空のまま。
+    canFetch: () => isActive && isOpen && extensionAlive(),
+    // フォロー中の更新が走っている間は、ランキングの取得が終わっても更新中の表示を消さない
+    setLoading: (on) => { if (on || !isRefreshing) setReloadButtonLoading(on) },
+    onContainerChange: () => thumbHost._resyncThumbSchedule(),
+    applyCardWidth: () => setProgramContainerWidth(null, currentWidth()),
+    saveMainTab: (tab) => {
+        options.sidebarMainTab = tab
+        try { chrome.storage.local.set({ sidebarMainTab: tab }) } catch (e) { /* 無効化済み */ }
+    },
+    saveKind: (kind) => {
+        options.rankingKind = kind
+        try { chrome.storage.local.set({ rankingKind: kind }) } catch (e) { /* 無効化済み */ }
+    },
+    // 更新ボタンで取れた後は、ランキングのサムネもまとめて取り直す（作ったばかりのカードは取り直さない＝freshAt）。
+    afterManualRefresh: () => {
+        if (document.hidden) return
+        thumbHost._deferThumbsForManualUpdate()
+        refreshAllThumbsNow() // 見えている器（ランキング）の全件
+    },
+})
 
 function startThumbLoop() {
     if (!extensionAlive()) return // 無効化された後は張らない（起動の await の間に無効化されると、後始末の後にここへ来る）
@@ -1260,6 +1341,7 @@ function stopThumbTimer() {
  * ⚠️ サイドバーの表示は残す（ニコ生ページも残す）。ここで chrome.* を触らないこと（もう使えない）。
  */
 function stopOnInvalidated() {
+    rankingTab.stop()
     stopTimer()
     stopReconciler()
     stopKickAutoNext()
@@ -1278,6 +1360,7 @@ function teardown() {
     // 取得の途中なら、その結果を捨てる（世代を進める）。入れ直した後、新しい写しの器へ古い写しが描いていた（2026-12-03 のレビュー）。
     // 描く前の確かめ（gen !== refreshGen）は await のたびにある。スピナーと印も、世代が違えば触らない。
     refreshGen++
+    rankingTab.stop()
     stopTimer()
     stopReconciler()
     stopKickAutoNext()
@@ -1299,6 +1382,8 @@ function teardown() {
     applyShift() // body のインラインスタイルを外して元の幅へ戻す
     document.documentElement.style.removeProperty('--nns-kick-width')
     document.documentElement.style.removeProperty('--nns-kick-reserved')
+    releaseCardBlobsIn(sidebarRootEl)
+    sidebarRootEl = null
     const root = document.getElementById(SIDEBAR_ROOT_ID)
     if (root) root.remove()
 }
@@ -1330,7 +1415,7 @@ async function init() {
     insertSidebar()
 
     // 🔴 **`setAnimatedThumbnailEnabled` は insertSidebar の「後」で呼ぶこと。**
-    //    中で `getContainer()`（= `#liveProgramContainer`）にホバーのリスナーを張るため、
+    //    中で `getContainers()`（= `#liveProgramContainer` と `#rankingProgramContainer`）にホバーのリスナーを張るため、
     //    前に呼ぶと **リスナーが一度も付かず、ホバーしても何も起きない**。
     //    `enabled` フラグだけは立つので取得は走る＝「設定はONで通信も増えるのに動かない」
     //    という気付きにくい壊れ方をする（2026-08-04 に実際に踏んだ）。
@@ -1359,6 +1444,7 @@ async function init() {
     startReconciler()
     startTimer()
     startThumbLoop()
+    rankingTab.restartTimer() // ランキングの取り直し（開いている時だけ取りに行く・doc/09 項目DM）
     // 経過時間の書き換え（doc/09 項目CX）。取得はしない・DOM の文字列だけ。
     startElapsedTicker()
 
@@ -1404,6 +1490,7 @@ async function init() {
             if (changes.updateProgramsInterval) {
                 options.updateProgramsInterval = changes.updateProgramsInterval.newValue
                 startTimer()
+                rankingTab.restartTimer() // ランキングの取り直しも同じ間隔（doc/09 項目DM）
             }
             if (changes.animatedThumbnail) {
                 options.animatedThumbnail = changes.animatedThumbnail.newValue

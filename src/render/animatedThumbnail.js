@@ -1,10 +1,11 @@
-import { saveFrames, loadFrames, cleanupFrames } from '../services/animFrameStore.js'
+import { saveFrames, loadFrames, cleanupFrames, forgetSentFrames } from '../services/animFrameStore.js'
 import {
     animatedThumbnailFrameCount as FRAME_COUNT,
     animatedThumbnailCaptureIntervalMs as CAPTURE_INTERVAL_MS,
     animatedThumbnailPlayIntervalMs as PLAY_INTERVAL_MS,
     animatedThumbnailPersistTtlMs as PERSIST_TTL_MS,
     animatedThumbnailPersistMaxEntries as PERSIST_MAX_ENTRIES,
+    animatedThumbnailPersistCleanupIntervalMs as PERSIST_CLEANUP_INTERVAL_MS,
 } from '../config/constants.js'
 
 /**
@@ -76,8 +77,14 @@ const SIG_CELL_THRESHOLD = 24 // どこか1マスがこれを超えたら局所�
 let sigCanvas = null
 let sigCtx = null
 
-function getContainer() {
-    return document.getElementById('liveProgramContainer')
+// 🔴 **カードの器は2つ**（フォロー中・ランキング・2026-12-20・doc/09 項目DM）。ホバーのリスナーも、消えたカードのコマの片付けも両方を見る。
+//    ⚠️ 片付けがフォロー中の器だけを見ると、ランキングのカードのコマを20秒ごとに捨てる（動かない）。
+//    コマはカードの id（ランキングは r＋番号）ごとに持つので、同じ番組が両方にあっても混ざらない。
+const CONTAINER_IDS = ['liveProgramContainer', 'rankingProgramContainer']
+// 保存したコマを最後に掃除した時刻（定期の掃除・pruneAbsentBuffers）
+let lastCleanupAt = 0
+function getContainers() {
+    return CONTAINER_IDS.map((id) => document.getElementById(id)).filter(Boolean)
 }
 
 // バッファを取得（無ければ生成）。hydrated=IndexedDBからの復元済みフラグ。
@@ -285,13 +292,22 @@ export function isAnimatedThumbnailEnabled() {
 // 役割は、外れた番組の blob を解放してメモリを保つことのみ（20秒周期）。
 function pruneAbsentBuffers() {
     if (!enabled) return
-    const container = getContainer()
-    if (!container) return
+    // 🔴 保存したコマの掃除も定期に（doc/09 項目DM）。以前は有効にした時（ページを開いた時）だけで、
+    //    ランキングを開いたまま長く居ると、入れ替わる番組のコマが上限（300件）を超えて増え続けた。
+    if (Date.now() - lastCleanupAt >= PERSIST_CLEANUP_INTERVAL_MS) {
+        lastCleanupAt = Date.now()
+        cleanupFrames(PERSIST_TTL_MS, PERSIST_MAX_ENTRIES)
+    }
+    const containers = getContainers()
+    if (!containers.length) return
 
     const presentIds = new Set()
-    container.querySelectorAll('.program_container').forEach((card) => {
-        if (card.id) presentIds.add(card.id)
-    })
+    for (const container of containers) {
+        container.querySelectorAll('.program_container').forEach((card) => {
+            // 絵を隠した番組（ランキングのセンシティブ・ミュート＝data-masked）のコマは持たない（ホバーでも出さない・下の setHoverCard）
+            if (card.id && !card.hasAttribute('data-masked')) presentIds.add(card.id)
+        })
+    }
 
     // リストから消えた番組のバッファを解放
     for (const id of Array.from(buffers.keys())) {
@@ -309,6 +325,7 @@ function releaseBuffer(id) {
         buf.frames.forEach((f) => URL.revokeObjectURL(f.url))
         buffers.delete(id)
     }
+    forgetSentFrames(id) // 送り済みの記録も（ランキングの入れ替わりで増え続けないように）
 }
 
 // 遅延していた revoke をまとめて実行（アニメ停止/無効化時に呼ぶ）
@@ -479,6 +496,9 @@ function stopAnim() {
 }
 
 function setHoverCard(card) {
+    // 🔴 **絵を隠した番組（data-masked）は動かさない**（doc/09 項目DM）。隠す札の上にコマが重なって出ていた。
+    //    保存したコマは30分残るので、隠れた後に開き直しても出ていた。描いている最中に隠れた時は CSS が重ねを消す。
+    if (card && card.hasAttribute && card.hasAttribute('data-masked')) card = null
     if (card === hoverCard) return
     // 別カードへ移ったらアニメを止めてから
     stopAnim()
@@ -502,11 +522,9 @@ function onMouseOver(e) {
 }
 
 function onMouseOut(e) {
-    // コンテナ外へ出たら停止
-    const container = getContainer()
-    if (!container) return
+    // コンテナ外へ出たら停止（どちらの器の中でもなければ）
     const to = e.relatedTarget
-    if (!to || !container.contains(to)) setHoverCard(null)
+    if (!to || !getContainers().some((c) => c.contains(to))) setHoverCard(null)
 }
 
 
@@ -516,12 +534,13 @@ export function setAnimatedThumbnailEnabled(on) {
     if (next === enabled) return
     enabled = next
 
-    const container = getContainer()
+    const containers = getContainers()
     if (enabled) {
         captureUnsupported = false
-        // 起動時に期限切れ/上限超過の保存フレームを掃除（fire-and-forget）
+        // 起動時に期限切れ/上限超過の保存フレームを掃除（fire-and-forget）。以後は pruneAbsentBuffers が定期に
+        lastCleanupAt = Date.now()
         cleanupFrames(PERSIST_TTL_MS, PERSIST_MAX_ENTRIES)
-        if (container) {
+        for (const container of containers) {
             container.addEventListener('mouseover', onMouseOver)
             container.addEventListener('mouseout', onMouseOut)
         }
@@ -534,7 +553,7 @@ export function setAnimatedThumbnailEnabled(on) {
         }
         stopAnim()
         hoverCard = null
-        if (container) {
+        for (const container of containers) {
             container.removeEventListener('mouseover', onMouseOver)
             container.removeEventListener('mouseout', onMouseOut)
         }

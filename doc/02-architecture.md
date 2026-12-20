@@ -178,6 +178,8 @@
 | `render/sidebar.js` | 番組カードDOM生成・サムネ更新（コンテナ内全img対象）・サイドバー枠HTML・並べ替えFLIP | `makeProgramElement`, `calculateActivePoint`, `updateThumbnailsFromStorage`, `sortProgramsByActivePoint`, `flipReorder`, `buildSidebarShell`, `resolveLiveThumbnailBaseUrl`（provider別のライブサムネURL選定＝`computeNext`/`animatedThumbnail` 共用の純関数。※`handleThumbnailError` は内部関数、`makeProgramElement` から配線。旧 IntersectionObserver 可視限定は撤去済み） |
 | `ui/layout.js` | 視聴ページ本体側の幅調整・サイドバー幅→カラム数計算 | `adjustWatchPageChild`, `setProgramContainerWidth` |
 | `ui/sidebarControl.js` | サイドバー開閉・幅ドラッグ・root幅追従 | `createSidebarControl` |
+| `services/rankingSource.js` | ニコ生公式のランキング（放送中）を読む（ページの HTML に埋め込まれた一覧・両ページ共通・doc/09 項目DM） | `parseRankingHtml`, `fetchRankingViaPage`, `RANKING_KINDS` |
+| `ui/rankingTab.js` | 「フォロー中｜公式ランキング」のタブ・ランキングの取得と描画（両ページ共通。ページは口だけ） | `createRankingTab`, `MAIN_TABS`, `rankingCardIdOf` |
 | `ui/sidebarWidth.js` | サイドバーの幅の上下限と、離した時に残す幅の判断（両ページ共通・doc/09 項目DJ-7・8） | `maxSidebarWidth`, `clampSidebarWidth`, `draggedWidthToKeep`, `PAGE_MIN_WIDTH` |
 | `ui/lineDrag.js` | 境目のドラッグ（pointer capture・動いたかを返す。両ページ共通） | `attachLineDrag` |
 | `utils/kickChannel.js` | kick.com のチャンネルの判定（自動移動とよく見る順で共通・doc/09 項目DK） | `KICK_SITE_PATHS`, `kickChannelSlugOf`, `kickChannelContextOf` |

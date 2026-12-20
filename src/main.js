@@ -3,7 +3,9 @@ import './styles/main.css'
 import { sidebarMinWidth, loadingSessionTimeoutMs, minLoadingDurationMs, defaultCardSize, defaultShowViewerCount, defaultShowElapsedTime } from './config/constants.js'
 import { debounce } from './utils/dom.js'
 import { getOptions as getOptionsFromStorage, getProgramInfos } from './services/storage.js'
-import { buildSidebarShell, setAnimThumbnailFeed, startElapsedTicker, setupServiceTabHandlers, syncServiceTabs, setThumbnailImageProxy, reapplyRankAttributes, shouldOpenSidebarAtStart, watchTargetIdOf } from './render/sidebar.js'
+import { buildSidebarShell, setAnimThumbnailFeed, startElapsedTicker, setupServiceTabHandlers, syncServiceTabs, setThumbnailImageProxy, reapplyRankAttributes, shouldOpenSidebarAtStart, watchTargetIdOf, setReloadButtonLoading, autoUpdateIntervalMs } from './render/sidebar.js'
+import { createRankingTab } from './ui/rankingTab.js'
+import { fetchRankingViaPage } from './services/rankingSource.js'
 import { consumeAutoNextHopMark } from './services/status.js'
 import { loadWatchHistory, recordWatch, currentOwnerKeyOnNicoPage, startWatchHistorySync, isPageReload, startDwellPoints } from './services/watchHistory.js'
 import { createSidebarControl } from './ui/sidebarControl.js'
@@ -40,6 +42,8 @@ let defaultOptions = {
     // 保存するのは表示方法と、推定同接の W だけ。どちらも拡張のオプションページで変更する。
     kickDisplayMode: 'mixed',  // 'mixed' | 'tabs'
     kickActiveTab: 'nicolive', // タブ分離時にどのタブを選んでいたか（'mixed' | 'nicolive' | 'kick'）
+    sidebarMainTab: 'follow',  // サイドバーの見出しのタブ（'follow' | 'ranking'・doc/09 項目DM）
+    rankingKind: 'user',       // ランキングの種類（'user' | 'official'）
     // 🔴 **既定値を直書きしないこと。** constants.js の default* が唯一の定義。
     cardSize: defaultCardSize,                  // 番組カードの大きさ（'small' | 'medium' | 'large'）
     sidebarPlacement: SIDEBAR_PLACEMENT_DEFAULT, // サイドバーの置き方（'push' = 寄せる / 'overlay' = 重ねる）
@@ -54,6 +58,8 @@ let elems = {};
 let loadingManager = null;
 let autoNextManager = null;
 let updateManager = null;
+// ランキングのタブ（ui/rankingTab.js・doc/09 項目DM）。setup で作る。
+let rankingTab = null;
 // 開閉・幅・寄せ幅の制御。**setup の中で作るが、onChanged（モジュール直下）からも使う**ので外に置く
 // （2026-12-02・doc/09 項目DJ-2。以前は setup の中の const で、他タブで置き方を変えると ReferenceError になっていた）。
 let sidebarControl = null;
@@ -148,6 +154,38 @@ const setup = async () => {
     autoNextManager = new AutoNextManager(appState);
     updateManager = new UpdateManager(appState, loadingManager, options, elems, loadingImageURL);
 
+    // ランキングのタブ（doc/09 項目DM）。**部品は kick.com と共通**（ui/rankingTab.js）で、ここは口だけ。
+    // ⚠️ ループを起こす前に UpdateManager に渡すこと。サムネのループはこれを見て、見えている器だけを更新する。
+    rankingTab = createRankingTab({
+        fetchRanking: () => fetchRankingViaPage(),
+        loadingImageURL,
+        intervalMs: () => autoUpdateIntervalMs(options),
+        // ⚠️ 裏タブかは見ない（部品が定期の時だけ見る）。裏タブで開いた時も取らないと、表に戻った時に空のまま。
+        canFetch: () => appState.sidebar.isOpen && checkExtensionAlive(),
+        // フォロー中の更新（LoadingManager のセッション）が走っている間は、ランキングの取得が終わっても更新中の表示を消さない
+        setLoading: (on) => { if (on || !appState.isLoading()) setReloadButtonLoading(on); },
+        onContainerChange: () => { if (updateManager) updateManager._resyncThumbSchedule(); },
+        applyCardWidth: () => setProgramContainerWidth(elems, appState.sidebar.width),
+        saveMainTab: (tab) => {
+            options.sidebarMainTab = tab;
+            try { chrome.storage.local.set({ sidebarMainTab: tab }); } catch (e) { /* 無効化済み */ }
+        },
+        saveKind: (kind) => {
+            options.rankingKind = kind;
+            try { chrome.storage.local.set({ rankingKind: kind }); } catch (e) { /* 無効化済み */ }
+        },
+        // 更新ボタンで取れた後は、ランキングのサムネもまとめて取り直す（フォロー中の手動更新と同じ。作ったばかりのカードは取り直さない＝freshAt）。
+        afterManualRefresh: () => {
+            if (!updateManager || document.hidden) return;
+            updateManager._deferThumbsForManualUpdate();
+            updateManager.updateThumbnail(true); // 見えている器（ランキング）の全件
+        },
+    });
+    rankingTab.setState({ main: options.sidebarMainTab, kind: options.rankingKind });
+    rankingTab.attach();
+    rankingTab.restartTimer();
+    updateManager.rankingTab = rankingTab;
+
     // 拡張が再読み込み/更新/無効化された時のクリーンアップ。**ループを起こす前に登録すること。**
     // 検知は各ループの tick 先頭（checkExtensionAlive）で、専用タイマーは増やさない。
     // 検知は1回で打ち止めなので、登録前に tick が先に気付くと後始末が永久に走らなくなる。
@@ -236,6 +274,11 @@ const setup = async () => {
     if (reloadBtn) {
         // 既存のイベントリスナーを削除してから追加
         const reloadBtnHandler = async function () {
+            // ランキングを開いている時は、ランキングを取り直す（見えているものを更新する・doc/09 項目DM）。
+            if (rankingTab && rankingTab.isActive()) {
+                await rankingTab.manualRefresh();
+                return;
+            }
             // ローディング中は処理を無視
             if (appState.isLoading()) {
                 return;
@@ -403,6 +446,8 @@ const cleanup = () => {
     if (updateManager) updateManager.destroyThumbnailLoop();
     // サイドバー更新の常設ループを破棄（片道）。ページ離脱時だけに呼ぶ唯一の停止経路。
     if (updateManager) updateManager.destroySidebarLoop();
+    // ランキングの取り直しも止める（doc/09 項目DM）
+    if (rankingTab) rankingTab.stop();
 
     // AppStateで全てのリソースをクリーンアップ
     // 自動移動の見張りは stopWatcher で止める（待ちの途中の続きも止まる・AutoNextManager の世代）。
@@ -438,6 +483,8 @@ async function handleSidebarOpenStateChange(open) {
         // 拡張が無効化された後は、ループを張り直さず取り直しもしない（2026-12-02 のレビュー）。
         // 以前は開くたびに、後始末で止めたループを張り直し、リストと全部のサムネを取っていた。
         if (!checkExtensionAlive()) return;
+        // ランキングも、後始末の後にページが生きていた時は再開する（ループの張り直しと同じ・doc/09 項目DM）
+        if (rankingTab) rankingTab.resume();
         // 更新ループ2本はどちらも常設なので「開始」は不要。閉じている間は各 tick が
         // isOpen を見て素通りしている。開いた時点から1周期後になるよう位相だけ置き直す。
         resetSidebarSchedule();
@@ -463,6 +510,8 @@ async function handleSidebarOpenStateChange(open) {
             if (updateDispatched) return;
             updateDispatched = true;
             performManualUpdate();
+            // ランキングを開いていて古ければ取り直す（doc/09 項目DM）。
+            if (rankingTab) rankingTab.refreshIfStale();
         };
         requestAnimationFrame(dispatchManualUpdateOnce);
         setTimeout(dispatchManualUpdateOnce, 100);
@@ -546,6 +595,8 @@ chrome.storage.onChanged.addListener(function (changes) {
     if (changes.updateProgramsInterval) {
         options.updateProgramsInterval = changes.updateProgramsInterval.newValue;
         needsRestart = true;
+        // ランキングの取り直しも同じ間隔（doc/09 項目DM）
+        if (rankingTab) rankingTab.restartTimer();
     }
     if (changes.programsSort) {
         options.programsSort = changes.programsSort.newValue;

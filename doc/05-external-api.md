@@ -65,6 +65,20 @@
   - 固定画像の番組が居るのに flipped から1件も回収できなかった時だけ **1回だけ `console.warn`**（正常時は無言。フィールドが消えても画面は何も変わらないので、ここでしか気付けない）。
 - **穴の選択的補完**（`fillMissingDetails`）: `thumbnailUrl` が空の番組（**放送直後で未生成**／flipped が包まれた形だった番組）だけ、番組ごとの詳細API `fetchProgramInfo()`（`liveInfoAPI`）を叩いて `liveScreenshotThumbnailUrls` を回収する。上限 `MAX_DETAIL_FALLBACK=30`／サイクル。**この呼び出しは `fetchFollowedProgramsViaPage` の中で await される＝リスト描画がその応答を待つ**ので、件数が減ると更新そのものが速くなる（flipped の採用で実測22件→2件程度）。個別失敗は空のまま（次サイクルで再挑戦）。
 
+### 1-2b. ランキング（放送中） — `fetchRankingViaPage()` / `parseRankingHtml()`（`rankingSource.js`・2026-12-20・doc/09 項目DM）
+- **API は無い。** `GET https://live.nicovideo.jp/ranking`（`credentials: include`・`cache: no-store`）の HTML に
+  `<script id="embedded-data" data-props="…">` として埋め込まれている（属性値は `&quot;` `&amp;` `&#x27;` で書かれている）。
+  ページのスクリプトも、切り替え（`?type=onair|comingsoon|closed`）のたびにページごと読み直している。
+- 中身: `ranking.userPrograms`（素人・50件）と `ranking.officialAndChannelPrograms`（公式・チャンネル・34件）。**並びがそのまま順位**。
+  1件は `{type:'seed', value:{ nicoliveProgramId, title, listingThumbnail, providerType('community'|'channel'|'official'),
+  supplier{name, programProviderId, icons.uri150x150}, socialGroup{id,name,thumbnailUrl}, beginTime（**秒**）, status,
+  statistics{watchCount, commentCount}, isFollowerOnly, payment, isSensitive, nicoad … }}`。
+  ⚠️ 公式・チャンネルの番組にも `supplier` があるが中身は運営会社（「株式会社ドワンゴ」）。配信者として出すのは `socialGroup`。
+- 同じページの `user.allowSensitiveContents` と `userMute.targets`（素人は programProviderId・公式とチャンネルは socialGroup.id）で、
+  サイトと同じく絵を隠す。**ログインは要らない**（ログインしていればその人の設定が入る）。
+- 実測（2026-12-20）: 1回 約150KB・0.1秒。**順位は1分ごとに大きく動く**（素人50件のうち毎分 31〜47件の順位が変わり、2〜5件が入れ替わる）。
+- 取りに行くのはランキングのタブを開いている間だけ（間隔は `updateProgramsInterval`）。kick.com は SW の `nico:ranking` 経由（下の 6-3）。
+
 ### 1-3. 呼び出し制御
 - **リスト＋詳細を毎サイクル同時取得**: `updateSidebar` が `Promise.all([fetchLivePrograms(100), _refreshDetailsViaScrape()])` を実行。取得結果は**和集合**にする（`_mergeSources`）。前者は notifybox（`data.notifybox_content`）、後者はフォロー中ページ・フロントAPI（`_refreshDetailsViaScrape` 内で `fetchFollowedProgramsViaPage` を呼ぶ）→ `upsertProgramInfos` で storage へ全件一括 upsert。
 - **周期**: `updateProgramsInterval`（既定120秒、選択肢30/60/120/180）ごと＋手動更新（初回ロード・更新ボタン・タブ復帰・サイドバー再オープン）。⚠️ **裏タブでもスキップしない**（`visibilitychange` ハンドラは存在しない。655df9c で撤去済み）。
@@ -79,7 +93,7 @@
 | `https://live.nicovideo.jp/watch/${data.id}` | 番組カードのサムネリンク先 | `makeProgramElement` / `updateSidebar`（フォールバック `.../watch/lv${program.id}`） |
 | `https://www.nicovideo.jp/user/${contentOwner.id}` | user配信の投稿者ページ / レガシー分岐（サムネURLの `/(\d+)\.jpg/` から抽出） | `makeProgramElement` |
 | `https://ch.nicovideo.jp/${contentOwner.id}` | channel配信のチャンネルページ | `makeProgramElement` |
-| `https://live.nicovideo.jp/follow?status=onair` | 詳細フロントAPIの元ページ（実取得は §1-2 の `front/api/pages/follow/v1/programs`）／ヘッダ「フォロー中の番組」リンクは `https://live.nicovideo.jp/follow` | `followPageSource.js` / `buildSidebarShell` |
+| `https://live.nicovideo.jp/follow?status=onair` | 詳細フロントAPIの元ページ（実取得は §1-2 の `front/api/pages/follow/v1/programs`）（ヘッダの「フォロー中の番組」リンクは 2026-12-20 に見出しのタブにして無くなった） | `followPageSource.js` / `buildSidebarShell` |
 | `https://account.nicovideo.jp/login` | API失敗時の `#api_error` 内ログインリンク | `buildSidebarShell` |
 
 - **サムネ画像取得(GET)**: user=`liveScreenshotThumbnailUrls.middle`（`?cache=<ms>`）、channel=`large1280x720ThumbnailUrl`。いずれも**フロントAPI（or 補完詳細API）で storage に保存済みの安定URL**を、番組ごとの自己連鎖タイマー（基準 `updateThumbnailInterval`=20秒）がキャッシュバスター付きで再取得するだけ。例外として、ライブサムネ空かつ放送開始から `newProgramFastPollMs`=3分以内の若い user 番組だけ、各サイクルで詳細API(`fetchProgramInfo`)を1回追撃してライブスクショを補完する（`_fetchLiveThumbIfPendingYoung`）。TTL10秒・失敗バックオフ2〜60秒・最終フォールバック `images/loading.gif`。
@@ -169,6 +183,8 @@ div.program_container[id=<数値ID>, active-point=<推定同接>, data-begin-at=
 | `sidebarTheme` | `'light'` | `dark`/`light` | `setSidebarTheme`（設定パネル末尾のテーマトグル） |
 | `isOpenSidebar` | `false` | boolean | `setIsOpenSidebar`（開閉トグル） |
 | `autoNextProgram` | `'off'` | `on`/`off` | optionsHandler |
+| `sidebarMainTab` | `'follow'` | `follow`/`ranking` | ui/rankingTab.js（見出しのタブのクリック・2026-12-20） |
+| `rankingKind` | `'user'` | `user`/`official` | ui/rankingTab.js（ランキングの種類のクリック） |
 
 - 読み: `getOptions` が get→defaultマージ→**setで書き戻す副作用**あり。
 - 監視: `chrome.storage.onChanged`（→ [04-data-flow §9](./04-data-flow.md)）。
@@ -191,7 +207,7 @@ div.program_container[id=<数値ID>, active-point=<推定同接>, data-begin-at=
 
 | 用語 | 意味 | コード対応 |
 |------|------|-----------|
-| **フォロー中の番組** | フォロー済みユーザー/チャンネルの放送中生放送。**リスト=`notifyboxAPI`／詳細=`front/api/pages/follow/v1/programs` のフロントJSON API**（どちらもCookie送信・ページング対応） | `api.js` / `followPageSource.js`。ヘッダ→`/follow` |
+| **フォロー中の番組** | フォロー済みユーザー/チャンネルの放送中生放送。**リスト=`notifyboxAPI`／詳細=`front/api/pages/follow/v1/programs` のフロントJSON API**（どちらもCookie送信・ページング対応） | `api.js` / `followPageSource.js` |
 | **視聴ページ / watch** | 生放送視聴ページ `.../watch/lvXXXX` | `content_scripts.matches`。ID=`lv\d+` |
 | **番組ID / lvID** | `lv`+数値。数値が大きいほど新しい | リスト=数値 / 詳細・格納=lv付き の使い分けに注意 |
 | **providerType** | 配信主体。`user`（ユーザー生）/ `channel`（チャンネル生） | サムネ・投稿者URL・保存可否の分岐 |
@@ -285,6 +301,7 @@ div.program_container[id=<数値ID>, active-point=<推定同接>, data-begin-at=
 | `nico:followed` | **kick.com 上でニコ生の番組も出すため**の中継。`https://live.nicovideo.jp/front/api/pages/follow/v1/programs` を叩いて生の配列を返す。ニコ生の視聴ページでは同一オリジンなので通さない |
 | `nico:statistics` | kick.com 上で来場者数を早く取るための live2 の中継（doc/09 項目CT）。`lv` 番号だけ受け取る |
 | `nico:notifybox` | **kick.com 上で終わった番組を外すため**の中継（doc/09 項目DE）。notifybox を `rows=100`・cookie つきで叩き、`notifybox_content` の生配列を返す。終了確認の「疑い」を立てる材料 |
+| `nico:ranking` | **kick.com のサイドバーのランキング用**（2026-12-20・doc/09 項目DM）。`https://live.nicovideo.jp/ranking` を cookie つきで取り、**HTML をそのまま**返す。🔴 **SW では読まない**（読み方は `rankingSource.js` の `parseRankingHtml` の1箇所）。Kick 連携の許可（`live.nicovideo.jp` を含む）がある時だけ |
 | `nico:programInfo` | 同上。番組詳細API（`api.cas.nicovideo.jp/v1/services/live/programs/lv{番号}`）を1件叩いて**応答本文をそのまま**返す。🔴 **SW では読まない**（404 の読み方は `api.js` の `interpretProgramInfoResponse` の1箇所）。受け取るのは**数字だけ**で URL は SW が組む |
 | `kick:extraPermissions` | 後から足した origin（`EXTRA_ORIGINS`）のうち、まだ許可されていないものを返す。**Kick 連携が無効なら空**。サイドバーの「新しい許可」の案内が使う（doc/09 項目DE） |
 | `kick:status` | 権限の有無を返す |

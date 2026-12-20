@@ -122,6 +122,36 @@
 
 ---
 
+## services/rankingSource.js ★（ニコ生公式のランキング・両ページ共通・2026-12-20）
+
+ランキングのページの HTML に埋め込まれた一覧を読む（API は無い・doc/09 項目DM・[05 §1-2b](./05-external-api.md)）。
+
+| エクスポート | 説明 |
+|-------------|------|
+| `RANKING_KINDS` | `['user', 'official']`（サイトのタブと同じ。保存値もこの名前。先頭が既定） |
+| `parseRankingHtml(html)` | `{ok:true, user:[...], official:[...]}` か `{ok:false, reason:'parse'}`。**形が違う・埋め込みが無いページは失敗**（0件にしない）。1件ずつフォローAPIの形に直して `mapApiProgramToInfo` を通し、`rank`（並びの位置）・`masked`（`'sensitive'`/`'muted'`/`''`）・`_source:'ranking'` を足す。隠す番組はライブサムネの URL を持たせない（定期更新の対象から外す） |
+| `mapRankingProgram(item, rank, ctx)` | 1件の変換。⚠️ 公式・チャンネルは supplier（運営会社）ではなく socialGroup を配信者にする |
+| `fetchRankingViaPage(fetchImpl?)` | ニコ生ページから取る（同じサイト・cookie つき・キャッシュ無し）。kick.com は kickPage.js の `fetchRankingViaSw`（SW の `nico:ranking` が HTML を返し、ここの `parseRankingHtml` で読む） |
+
+## ui/rankingTab.js ★（ランキングのタブ・両ページ共通・2026-12-20）
+
+`createRankingTab(deps)` がタブの切り替え・取得・描画を受け持つ。ページは口だけを渡す（取り方・開いているか・更新ボタンの表示・
+サムネのループへの知らせ・カードの幅・保存）。
+見出しのタブを押すと設定を閉じる。取ったら次の定期をそこから数え直す。失敗の知らせの文は `RANKING_ERROR_TEXTS`（前の一覧がある時は `stale`）。
+
+| 返り値のメソッド | 説明 |
+|---------|------|
+| `attach()` | サイドバーを差し込んだ後に呼ぶ（kick.com は差し込み直すたび）。タブを配線し、状態を DOM に当て、覚えている一覧を描く |
+| `setState({main, kind})` | 保存されていた状態を当てる（知らない値は既定のまま）。kick.com は最初の差し込みで**開く前に**呼ぶ |
+| `isActive()` / `container()` / `thumbInfos()` | サムネのループ用。`thumbInfos` の id はカードの id（r＋番号） |
+| `refresh()` / `manualRefresh()` / `refreshIfStale()` | 取得（重ねない・60秒で見捨てる・止めた後と古い取得の結果は描かない）。`refreshIfStale` はランキングを開いていて1分より古い時だけ |
+| `restartTimer()` / `stop()` | 自動更新の間隔で取り直す（OFF は張らない）／後始末 |
+
+- `rankingCardIdOf(info)` = `'r' + 番組番号`。`decorateRankingCard` が順位・来場者数とコメント数・隠した理由を付ける（何度呼んでも同じ形。「フォロー中」の印は付けない）。
+- `updateThumbnailsFromStorage` に `container`（描く器）を足した。ランキングは `container: ランキングの器`。動くサムネへの給餌はどちらの器でもする。
+- 出し分けの印（`data-main-tab`）は `#sidebar_container` に付ける（タブは見出し・器は本文）。
+- `render/animatedThumbnail.js` はホバーのリスナーと消えたカードのコマの片付けを両方の器（`CONTAINER_IDS`）で行う。
+
 ## services/followPageSource.js ★
 
 番組**詳細を一括取得**するデータソース。旧「1番組=詳細API×N＋レート制限キュー」を、フォロー中ページが
@@ -486,7 +516,9 @@ watch ページ上の「**番組終了ガイド**」を検知して自動移動�
   - 🔴 これにより「静止サムネ＝最新コマ」が**構造的に**成立する。以前は①が同じURLをもう1回ダウンロードして表示しており、2回の取得が食い違うと最新がアニメに含まれなかった（→ [09 項目AV](./09-gotchas-and-techdebt.md)）。②ON時のライブサムネ取得も1周期2回→1回になった。
 - `storeFrameFromImage(id,img,b)`: 16×16知覚ハッシュ(`computeSignature`)→`signatureDiffers` で**変化時のみ** `canvas.toBlob`→`createObjectURL` をリングバッファ(N=5)に追加、超過分は `revokeObjectURL`（アニメ表示中カードは遅延revoke）。追加前に `ensureHydrated`→追加→`persistBuffer`。**戻り値は表示用ハンドル**（`displayHandleOf`＝最新コマの blob から**新しい object URL** を作る。リングバッファ側のURLを貸すと eviction や機能OFFの revoke で表示中の画像を消してしまう）。重複で保存しなかった時も**既存の最新コマ**を返す（見た目が同一なので不変条件は保てる）。
 - `frameSeq`（モジュールスコープ）: フレームの通し番号。**バッファをまたいで単調増加・再利用しない**（IndexedDBからの復元分も採番し直す）。静止サムネ側の `dataset.thumbSeq` と突き合わせて末尾スロットの要否を決める。
-- `pruneAbsentBuffers`: 20秒周期。フレーム取得はせず、リストから消えた番組を `releaseBuffer` でpruneするのみ（メモリ保持）。
+- `pruneAbsentBuffers`: 20秒周期。フレーム取得はせず、リストから消えた番組を `releaseBuffer` でpruneするのみ（メモリ保持）。器はフォロー中とランキングの両方。
+  絵を隠したカード（`data-masked`）は「ある」に数えない（コマを持たない）。保存したコマの掃除（`cleanupFrames`）も5分ごとにここから（以前は有効にした時だけ）。
+- 絵を隠したカード（`data-masked`）は `setHoverCard` の入口で止める（ホバーしても動かさない・保存したコマも読まない）。
 - ホバー: `setHoverCard`/`tryStartAnim`/`stopAnim`。`.anim_thumb_overlay` 内の**2レイヤーを opacity でクロスフェード**巡回（開始は**2枚**から）。DOM再構築・枚数不足・非enabled時は停止（`document.contains`ガード）。
 - 計測: `window.showAnimThumbStats()`（無条件公開）。ingested(①給餌)/loaded/stored/dupDiscarded/taintStops。enableごとリセット。※自前取得の計数(fetches/periodic/hover/errors)は、②の自前取得経路の撤去に伴い**常に0を表示するだけ**になっていたため削除した。
 - 防御: taint検出時 `captureUnsupported=true`（`isAnimatedThumbnailEnabled()`→false で①をURL表示へ戻す）。①のcrossOrigin失敗時は①が平文で表示だけ確保し②へは渡さない。IndexedDB不可でも try/catch でメモリのみ継続。
@@ -498,7 +530,8 @@ IndexedDB(`niconamasidebar`/`animFrames`, keyPath:`id`) に blob をそのまま
 |-------------|------|
 | `saveFrames(id, {frames:[{blob,sig}], lastSig, updatedAt})` | put で置換保存 |
 | `loadFrames(id)` | レコード取得（無ければ null） |
-| `cleanupFrames(ttlMs, maxEntries)` | TTL失効を削除＋上限超過を古い順に削除 |
+| `cleanupFrames(ttlMs, maxEntries)` | TTL失効を削除＋上限超過を削除（**ランキングのコマ（r＋番号）から**・古い順）。SW が消した番組を返し、その番組だけ「送り済み」の記録を捨てる |
+| `forgetSentFrames(id)` | 番組のコマを手放した時に「送り済み」の記録も捨てる（`releaseBuffer` から。ランキングの入れ替わりで増え続けないように） |
 
 ## main.js ★★★（エントリ／オーケストレータ）
 
