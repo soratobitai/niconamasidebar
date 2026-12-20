@@ -163,8 +163,8 @@
 | `loadWatchHistory()` / `startWatchHistorySync(onChanged)` | 読み込み（描画より前）／別のタブ・一覧の画面の変化を反映して並べ直す（名前だけの変化では並べ直さない） |
 | `getWatchPoints(key)` | 点数（同期・並べ替え用） |
 | `recordWatch(key, amount)` / `startDwellPoints` ほか | 見た分を足す（開いた時1点・見続けると6分ごと） |
-| `setWatchPoints(key, points)` / `addWatchPoints(key, delta)` / `removeWatchEntry(key)` | 一覧の画面から直す・消す。**最後に見た日時は変えない**。0 以下は消す（名前も）。上限 `WATCH_POINTS_EDIT_MAX`（99999）。履歴に無い配信者は作らない |
-| `clearWatchHistory()` | 全部消す（名前も）。並べ替え直しは onChanged の道に任せる |
+| `setWatchPoints(key, points)` / `addWatchPoints(key, delta)` / `removeWatchEntry(key)` | 一覧の画面から直す・消す。**最後に見た日時は変えない**（直した時刻は `editedAt`＝上限超えで落とす順にだけ使う）。0 以下は消す（名前も）。`addWatchPoints` は引く時に1点で止める（消さない）。変わらない値は書かない。上限 `WATCH_POINTS_EDIT_MAX`（99999）。履歴に無い配信者は作らない |
+| `clearWatchHistory()` | 全部消す（名前も）。2つのキーを1回で消し、書き込みの列に並べ、消せたかを返す。並べ替え直しは onChanged の道に任せる |
 | `noteOwner(key, { name, icon })` / `flushOwners()` | 名前とアイコンを覚える（履歴にある配信者だけ・変わった時だけ・1秒待ってまとめて・空の値では上書きしない・アイコンは https だけ）。呼ぶのは `applyRankAttributes` とニコ生の視聴ページ |
 | `readWatchHistoryEntries()` / `watchHistoryEntriesFrom()` / `ownerPageUrlOf(key)` | 一覧の画面用（今の保存の姿・配信者のページ・問い合わせた時刻 `lookedUpAt`） |
 | `saveOwners(list)` | 一覧の画面がニコ生に問い合わせた名前とアイコンを書く（取れなかった配信者は `lookedUpAt` だけ）。履歴に居る配信者だけ・空の値では上書きしない |
@@ -178,8 +178,8 @@
 | エクスポート | 説明 |
 |---------|------|
 | `lookupTargetOf(key)` | `nico:<数字>` → 素人／`nico:ch<数字>` → チャンネル。それ以外（Kick など）は null（問い合わせない） |
-| `parseOwnerFromBroadcastHistory(json, target)` | 素人は `programProvider`、チャンネルは `socialGroup` から名前とアイコン。ID が一致しなければ読まない |
-| `lookupOwner(key)` | 1人ぶん問い合わせる。`{ok, name, icon}` か `{ok:false, reason}`（`none`＝配信が無い・`http`・`network`・`unsupported`） |
+| `readOwnerFromBroadcastHistory(json, target)` | 素人は `programProvider`、チャンネルは `socialGroup` から名前とアイコン（`kind: 'ok'`）。配信が無い＝`none`。meta.status・項目名・ID 不一致・名前もアイコンも無い＝`shape`（形の変化。印を付けない） |
+| `lookupOwner(key, fetchImpl?, timeoutMs?)` | 1人ぶん問い合わせる（10秒で時間切れ）。`{ok, name, icon}` か `{ok:false, reason}`（`none`・`shape`・`http`・`network`・`unsupported`） |
 
 ## ui/historyPage.js（視聴履歴の一覧の画面・2026-12-20）
 
@@ -187,7 +187,8 @@
 読み書きは deps（watchHistory.js の関数）で受け取り、chrome.storage を直接書かない。変化は `deps.subscribe`（storage.onChanged）から戻ってくる。
 点数が変わっても並べ替えない・並びが同じなら行を差し替えない・入力中の欄は上書きしない（doc/09 項目DN）。
 まとめ（数・合計・いちばん見ている配信者）・順位（点数で決まる）・アイコン（無い時は頭文字・`fillAvatar`）・点数の棒・「◯前」（`formatRelative`・`relativeTickMs` で進める）・
-サービスの絞り込み（`HISTORY_SERVICES`）。開いた時に名前とアイコンを問い合わせる（`fillMissingOwners`・1人ずつ・`#fill_status` に進み具合）。
+サービスの絞り込み（`HISTORY_SERVICES`）。開いた時に名前とアイコンを問い合わせる（`fillMissingOwners`・1人ずつ・直前にまだ一覧に居るかを確かめる・問い合わせられない状態が3回続いたら止める・`#fill_status` に進み具合）。
+点数の欄は普通の文字の欄（数字専用にしない）で、打った時だけ確定する。入力中は行を差し替えない（並べ直しは欄を離れた後）。
 
 ## services/followPageSource.js ★
 

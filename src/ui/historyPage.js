@@ -126,6 +126,7 @@ export function createHistoryPage(deps) {
     let service = ''
     let query = ''
     let readSeq = 0
+    let pendingRender = false // 入力中に後回しにした並べ直し
     const rows = new Map() // key -> 行の部品
 
     function el(tag, cls, text) {
@@ -157,19 +158,24 @@ export function createHistoryPage(deps) {
     }
 
     // 入力欄の値を確定する（Enter・欄を離れた時）。同じ値なら書かない（Enter と change で2回来るため）。
+    // 🔴 **打った時だけ確定する**（row.dirty・2026-12-20 のレビュー）。欄を選んでいる間は表示を書き換えないので、別のタブで点が増えても
+    //    欄は古い数字のまま。打たずに Enter で確定すると、増えた点を古い数字へ戻していた。
     function commit(key, row) {
         const e = byKey.get(key)
         if (!e) return
+        if (!row.dirty) {
+            row.input.value = String(e.points)
+            return
+        }
+        row.dirty = false
         const v = parsePointsInput(row.input.value)
         if (!Number.isFinite(v)) {
             row.input.value = String(e.points) // 数字でなければ元に戻す
             return
         }
         const next = Math.min(maxPoints, v)
-        if (next === e.points) {
-            row.input.value = String(e.points)
-            return
-        }
+        row.input.value = String(next) // 上限で切った時も、その場で欄を直す
+        if (next === e.points) return
         // 0 はその配信者の履歴を消す（利用者に示した決め）。結果は保存の変化から戻ってくる
         act(deps.setPoints(key, next))
     }
@@ -232,12 +238,14 @@ export function createHistoryPage(deps) {
         row.minus = el('button', 'step step-minus', '−')
         row.minus.type = 'button'
         row.minus.title = '1点減らす'
+        // 🔴 **数字専用の欄（type=number）にしない**（2026-12-20 のレビュー）。選んだまま↓キーやホイールで数字が変わり、0 になると
+        //    確認なしで配信者が消えた。打った数字だけを受け付ける普通の欄にする（数字のキーボードは inputMode で出す）。
         row.input = el('input', 'points-input')
-        row.input.type = 'number'
-        row.input.min = '0'
-        row.input.max = String(maxPoints)
-        row.input.step = '1'
-        row.input.setAttribute('aria-label', '点数')
+        row.input.type = 'text'
+        row.input.inputMode = 'numeric'
+        row.input.setAttribute('autocomplete', 'off')
+        row.input.maxLength = String(maxPoints).length + 1
+        row.dirty = false
         row.plus = el('button', 'step step-plus', '＋')
         row.plus.type = 'button'
         row.plus.title = '1点増やす'
@@ -253,6 +261,7 @@ export function createHistoryPage(deps) {
         row.tr = tr
 
         // −は1点まで（0 にして消すのは「リセット」か、欄に 0 を打つ時だけ＝連打で消えない）
+        // ⚠️ 保存する側（addWatchPoints）も1点で止める。ここは押せない時に何もしないだけ
         row.minus.addEventListener('click', () => {
             const e = byKey.get(key)
             if (e && e.points > 1) act(deps.addPoints(key, -1))
@@ -261,13 +270,19 @@ export function createHistoryPage(deps) {
             const e = byKey.get(key)
             if (e && e.points < maxPoints) act(deps.addPoints(key, 1))
         })
+        row.input.addEventListener('input', () => { row.dirty = true })
         row.input.addEventListener('change', () => commit(key, row))
         row.input.addEventListener('keydown', (ev) => {
             if (ev && ev.key === 'Enter') commit(key, row)
             else if (ev && ev.key === 'Escape') {
                 const e = byKey.get(key)
+                row.dirty = false
                 if (e) row.input.value = String(e.points)
             }
+        })
+        // 入力の間に後回しにした並べ直しを、欄を離れた後にする（3）
+        row.input.addEventListener('blur', () => {
+            setTimeout(() => { if (pendingRender && !isEditing()) { pendingRender = false; render() } }, 0)
         })
         // 取り消せないので2段階（1回目は文言が確認へ変わるだけ・放っておくと戻る）
         row.reset.addEventListener('click', () => {
@@ -302,8 +317,15 @@ export function createHistoryPage(deps) {
         const pct = top > 0 ? Math.max(2, Math.round((e.points / top) * 100)) : 0
         row.meterFill.style.width = pct + '%'
         if (doc.activeElement !== row.input) row.input.value = String(e.points)
-        row.minus.disabled = e.points <= 1
-        row.plus.disabled = e.points >= maxPoints
+        // ⚠️ disabled にしない（押せなくなった瞬間にキーボードの選択がページの先頭へ外れる）。押せない印だけ付け、押しても何もしない
+        row.minus.setAttribute('aria-disabled', String(e.points <= 1))
+        row.plus.setAttribute('aria-disabled', String(e.points >= maxPoints))
+        // 読み上げでどの配信者のボタンか分かるように
+        const who = displayNameOf(e)
+        row.minus.setAttribute('aria-label', `${who} の点数を1点減らす`)
+        row.plus.setAttribute('aria-label', `${who} の点数を1点増やす`)
+        row.input.setAttribute('aria-label', `${who} の点数`)
+        row.reset.setAttribute('aria-label', `${who} の履歴を消す`)
         row.last.textContent = formatRelative(e.lastAt, now())
         row.last.title = formatLastAt(e.lastAt)
     }
@@ -326,6 +348,7 @@ export function createHistoryPage(deps) {
             for (const btn of Array.from(sf.children)) {
                 const sv = btn.getAttribute('data-service') || ''
                 btn.classList.toggle('is-active', sv === service)
+                btn.setAttribute('aria-pressed', String(sv === service))
                 const n = sv ? entries.filter((e) => e.service === sv).length : entries.length
                 const badge = btn.children[0]
                 if (badge) badge.textContent = String(n)
@@ -354,7 +377,18 @@ export function createHistoryPage(deps) {
         // 並びが同じなら差し替えない（入力中の欄のフォーカスを外さない）
         const cur = Array.from(tbody.children)
         const same = cur.length === trs.length && trs.every((t, i) => cur[i] === t)
-        if (!same) tbody.replaceChildren(...trs)
+        if (!same) {
+            if (isEditing()) {
+                // 🔴 入力中は差し替えない（2026-12-20 のレビュー: 別のタブで配信者が増えると並べ直しで欄の選択が外れ、打っていた数字が消えた）。
+                //    消えた行だけ外し、新しい行は末尾に足す。並べ直しは欄を離れた後（blur）。
+                const want = new Set(trs)
+                for (const tr of cur) if (!want.has(tr)) tr.remove()
+                for (const tr of trs) if (!cur.includes(tr)) tbody.appendChild(tr)
+                pendingRender = true
+            } else {
+                tbody.replaceChildren(...trs)
+            }
+        }
 
         const total = entries.length
         const filtered = !!(query || service)
@@ -373,6 +407,12 @@ export function createHistoryPage(deps) {
 
     function resort() {
         order = sortEntries(entries, sort).map((e) => e.key)
+    }
+
+    // 一覧の点数の欄に入力中か（入力中は行を差し替えない）
+    function isEditing() {
+        const a = doc.activeElement
+        return !!(a && a.classList && a.classList.contains('points-input'))
     }
 
     async function refresh(forceSort) {
@@ -433,12 +473,9 @@ export function createHistoryPage(deps) {
                     return
                 }
                 disarmButton(all, state, IDLE)
-                try {
-                    await deps.clearAll()
-                    all.textContent = '消しました'
-                } catch (_e) {
-                    all.textContent = '消せませんでした'
-                }
+                let ok = false
+                try { ok = (await deps.clearAll()) !== false } catch (_e) { ok = false }
+                all.textContent = ok ? '消しました' : '消せませんでした'
                 state.timer = setTimeout(() => disarmButton(all, state, IDLE), confirmMs)
             })
         }
@@ -464,6 +501,8 @@ export function createHistoryPage(deps) {
             status.hidden = false
             status.textContent = text
             status.classList.toggle('is-busy', !!busy)
+            // 取得中は読み上げを控えさせる（0.4秒ごとに数字が変わる）。終わった知らせだけ読ませる
+            status.setAttribute('aria-busy', String(!!busy))
         }
         const delayMs = Number.isFinite(deps.lookupDelayMs) ? deps.lookupDelayMs : 400
         const pending = []
@@ -474,17 +513,29 @@ export function createHistoryPage(deps) {
         let done = 0
         let found = 0
         let failed = 0
+        let streak = 0 // 続けて問い合わせられなかった回数（配信が無い、は数えない）
+        let stopped = false
         show(`名前とアイコンを取得しています… 0 / ${targets.length}`, true)
         for (const key of targets) {
+            // 🔴 問い合わせる直前に、まだ一覧に居て名前かアイコンが無いかを確かめる（2026-12-20 のレビュー: 取得の途中で消した配信者にも問い合わせ続けていた）
+            const cur = byKey.get(key)
+            if (!cur || (cur.name && cur.icon)) { done++; continue }
             let r = null
             try { r = await deps.lookupOwner(key) } catch (_e) { r = null }
             done++
             if (r && r.ok) {
                 found++
+                streak = 0
                 pending.push([key, { name: r.name, icon: r.icon, lookedUpAt: now() }])
-            } else {
+            } else if (r && r.reason === 'none') {
                 failed++
-                if (r && r.reason === 'none') pending.push([key, { name: '', icon: '', lookedUpAt: now() }])
+                streak = 0
+                pending.push([key, { name: '', icon: '', lookedUpAt: now() }]) // 配信が無い＝しばらく問い合わせない
+            } else {
+                // 通信・応答・形の変化は印を付けない（次に開いた時にまた問い合わせる）。🔴 続けば止める（開くたびに全員へ問い合わせ続けない）
+                failed++
+                streak++
+                if (streak >= 3) { stopped = true; break }
             }
             // 少しずつ書く（名前が順に入っていくのが見える・途中で閉じても取れた分は残る）
             if (pending.length >= 5) await flush()
@@ -492,7 +543,11 @@ export function createHistoryPage(deps) {
             if (done < targets.length && delayMs > 0) await new Promise((r2) => setTimeout(r2, delayMs))
         }
         await flush()
-        show(failed ? `名前とアイコンを取得しました（${found}人・取得できなかった配信者 ${failed}人）` : `名前とアイコンを取得しました（${found}人）`, false)
+        if (stopped) show('名前とアイコンを取得できませんでした（ニコ生に問い合わせられませんでした）。次に開いた時にもう一度試します。', false)
+        else if (found === 0) show(`名前とアイコンを取得できませんでした（${failed}人）`, false)
+        else show(failed ? `名前とアイコンを取得しました（${found}人・取得できなかった配信者 ${failed}人）` : `名前とアイコンを取得しました（${found}人）`, false)
+        // 名前順にしていたら、入った名前で一度並べ直す（2026-12-20 のレビュー: 名前が後から入っても並びが古いままだった）
+        if (sort === 'name' && found > 0) await refresh(true)
         const hideMs = Number.isFinite(deps.statusHideMs) ? deps.statusHideMs : 8000
         if (status && hideMs > 0) setTimeout(() => { status.hidden = true }, hideMs)
     }
@@ -501,7 +556,7 @@ export function createHistoryPage(deps) {
         const lead = $('lead')
         if (!lead) return
         const r = deps.rules
-        lead.textContent = `点数は、番組を開くと1点、見続けると${r.intervalMin}分ごとに1点（1回の視聴で${r.maxPerVisit}点まで）増えます。`
+        lead.textContent = `点数は、番組を開くと1点、見続けると${r.intervalMin}分ごとに1点増えます（見続けた分は1回の視聴で${r.maxPerVisit}点まで）。`
     }
 
     return {

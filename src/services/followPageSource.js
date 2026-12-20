@@ -142,7 +142,10 @@ export function mapApiProgramToInfo(p) {
         providerType,
         contentOwner: {
             id: provider.id != null ? String(provider.id) : (social.id || ''),
-            name: provider.name || social.name || '',
+            // 🔴 チャンネル・公式番組はチャンネル名（socialGroup.name）を優先（2026-12-20 のレビュー・doc/09 項目DN）。ランキング・視聴ページ・
+            //    過去の配信の API はどれも programProvider/supplier の名前が運営会社（「株式会社ドワンゴ」）だった。フォローAPIで確かめる配信中の
+            //    チャンネルが無く未確認だが、socialGroup.name はどの API でもチャンネル名なので、どちらでも悪くならない。
+            name: (providerType !== 'user' && social.name) || provider.name || social.name || '',
             icon: provider.icon || provider.iconSmall || social.thumbnailUrl || '',
         },
         // user は liveScreenshotThumbnailUrls.middle、channel は large1280x720ThumbnailUrl を見る。

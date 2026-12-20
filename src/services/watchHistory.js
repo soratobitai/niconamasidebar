@@ -246,9 +246,11 @@ async function recordWatchNow(key, amount, now) {
 
         // ⚠️ **上限を設けること。** フォローが入れ替わっても記録だけが増え続ける。
         //    落とすのは**最後に見たのが古い順**（点数が高くても何年も見ていない相手は落ちてよい）。
+        //    一覧の画面で直した時刻（editedAt）も「最後」として数える（2026-12-20 のレビュー: 見ていないまま点数を上げた配信者が先に落ちていた）。
         const keys = Object.keys(raw)
+        const lastOf = (k) => Math.max(Number(raw[k].lastAt) || 0, Number(raw[k].editedAt) || 0)
         if (keys.length > watchHistoryMaxOwners) {
-            const sorted = keys.sort((a, b) => (raw[a].lastAt || 0) - (raw[b].lastAt || 0))
+            const sorted = keys.sort((a, b) => lastOf(a) - lastOf(b))
             for (const k of sorted.slice(0, keys.length - watchHistoryMaxOwners)) delete raw[k]
         }
 
@@ -281,9 +283,13 @@ export function setWatchPoints(key, points) {
     return enqueueWrite(() => editPoints(key, () => points))
 }
 
-/** 点数を足す・引く（一覧の画面の＋／−）。足し算は書く直前の値に対して行う（連打しても取りこぼさない）。 */
+/**
+ * 点数を足す・引く（一覧の画面の＋／−）。足し算は書く直前の値に対して行う（連打しても取りこぼさない）。
+ * 🔴 **引く時は1点で止める**（2026-12-20 のレビュー）。画面の「1点で止める」は保存が戻ってくる前の値で判断するので、
+ *    素早く2回押す・2つのタブで押すと 0 になり、名前ごと消えていた。消すのは setWatchPoints(0)・removeWatchEntry だけ。
+ */
 export function addWatchPoints(key, delta) {
-    return enqueueWrite(() => editPoints(key, (prev) => prev + delta))
+    return enqueueWrite(() => editPoints(key, (prev) => (delta < 0 ? Math.max(1, prev + delta) : prev + delta)))
 }
 
 /** その配信者の履歴を消す（一覧の画面の「リセット」）。 */
@@ -302,10 +308,12 @@ async function editPoints(key, next) {
         let value = Math.floor(Number(next(prevPoints)))
         if (!Number.isFinite(value)) return false
         value = Math.min(WATCH_POINTS_EDIT_MAX, value)
+        if (value === prevPoints) return true // 変わらないなら書かない（全タブに変化の知らせを出さない）
         if (value <= 0) {
             delete raw[key]
         } else {
-            raw[key] = { points: value, lastAt: Number(prev.lastAt) || 0 }
+            // 最後に見た日時（lastAt）はそのまま。直した時刻は editedAt（上限超えで落とす順にだけ使う）
+            raw[key] = { points: value, lastAt: Number(prev.lastAt) || 0, editedAt: Date.now() }
         }
         await chrome.storage.local.set({ [STORE_KEY]: raw })
         counts = parseCounts(raw)
@@ -346,12 +354,14 @@ export function noteOwner(key, info) {
     if (!key || (!name && !icon) || !counts.has(key)) return
     const known = mergeOwner(pendingOwners.get(key) || owners.get(key), {})
     const next = mergeOwner(known, { name, icon })
-    if (sameOwner(next, owners.get(key)) || sameOwner(next, pendingOwners.get(key))) return
+    // 保存と同じに戻った → 古い書き込み待ちは捨てる（2026-12-20 のレビュー: 2つの出どころが違うアイコンを出すと、古い方が書かれて交互に入れ替わった）
+    if (sameOwner(next, owners.get(key))) { pendingOwners.delete(key); return }
+    if (sameOwner(next, pendingOwners.get(key))) return
     pendingOwners.set(key, next)
     if (ownersFlushTimer === null) ownersFlushTimer = setTimeout(flushOwners, OWNERS_FLUSH_DELAY_MS)
 }
 
-/** 待っている名前とアイコンを今すぐ書く（検査と、ページを離れる時用）。 */
+/** 待っている名前とアイコンを今すぐ書く（検査と、視聴ページで見ている配信者をすぐ書く時用・main.js）。 */
 export function flushOwners() {
     if (ownersFlushTimer !== null) clearTimeout(ownersFlushTimer)
     ownersFlushTimer = null
@@ -541,17 +551,21 @@ export function stopDwellPoints() {
  * ⚠️ 拡張が無効化されている時は storage を触れないので通知も起きない。
  *    その場合はメモリだけ空にして黙って戻る（次に開けば storage 側は残っている）。
  */
-export async function clearWatchHistory() {
+export function clearWatchHistory() {
     counts = new Map()
     owners = new Map()
     pendingOwners = new Map()
-    if (!storageAlive()) return
-    try {
-        await chrome.storage.local.remove(STORE_KEY)
-    } catch (_e) { /* 消せなくてもメモリ上は空 */ }
-    try {
-        await chrome.storage.local.remove(OWNERS_KEY)
-    } catch (_e) { /* 名前が残っても、次の名前の書き込みで掃除される */ }
+    // 🔴 **ほかの書き込みと同じ列に並べ、2つのキーを1回で消す**（2026-12-20 のレビュー）。以前は列の外で1つずつ消していて、
+    //    一覧の画面の名前の取得の書き込みと重なると、消した名前が書き戻されていた。消せたかを返す（画面が「消せませんでした」を出す）。
+    return enqueueWrite(async () => {
+        if (!storageAlive()) return false
+        try {
+            await chrome.storage.local.remove([STORE_KEY, OWNERS_KEY])
+            return true
+        } catch (_e) {
+            return false
+        }
+    })
 }
 
 /**

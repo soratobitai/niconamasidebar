@@ -7,7 +7,7 @@ import { buildSidebarShell, setAnimThumbnailFeed, startElapsedTicker, setupServi
 import { createRankingTab } from './ui/rankingTab.js'
 import { fetchRankingViaPage } from './services/rankingSource.js'
 import { consumeAutoNextHopMark } from './services/status.js'
-import { loadWatchHistory, recordWatch, currentOwnerOnNicoPage, noteOwner, startWatchHistorySync, isPageReload, startDwellPoints } from './services/watchHistory.js'
+import { loadWatchHistory, recordWatch, currentOwnerOnNicoPage, noteOwner, flushOwners, startWatchHistorySync, isPageReload, startDwellPoints } from './services/watchHistory.js'
 import { createSidebarControl } from './ui/sidebarControl.js'
 import { applySidebarPlacement, SIDEBAR_PLACEMENT_DEFAULT } from './ui/placement.js'
 import { applyShowViewerCount } from './ui/viewerCount.js'
@@ -138,6 +138,7 @@ const setup = async () => {
     }
     // 視聴履歴の一覧で出す名前とアイコン（doc/09 項目DN）。数えなかった時（リロード・自動移動）も、履歴にあれば覚える。
     noteOwner(owner.key, owner)
+    flushOwners() // 待たずに書く（開いて1秒以内に離れると書き漏れていた・2026-12-20 のレビュー）
     // 見続けている間の加点（上限あり・裏タブでも加点する＝利用者判断・watchHistory.js）。
     startDwellPoints(owner.key)
     // テーマ（ダーク/ライト）を先に適用してからサイドバー挿入（初回のちらつき回避）

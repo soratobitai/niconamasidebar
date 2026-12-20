@@ -43,8 +43,9 @@
             <ul>
                 <li id="lead"></li>
                 <li>ここで直した点数は、開いているサイドバーの並びにすぐ反映されます。</li>
-                <li>名前とアイコンは、この画面を開いた時にニコ生から取得します（配信者の ID だけを問い合わせ、ログインの情報は送りません）。その配信者を見た時や、サイドバーに出た時にも入ります。Kick はチャンネル名で出ます。</li>
-                <li>どの配信者をどれだけ見たか（点数）は端末の中にだけ保存していて、どこにも送信していません。</li>
+                <li>名前とアイコンは、この画面を開いた時に、履歴にある配信者の ID をニコ生に問い合わせて取得します（ログインの情報は送りません）。その配信者を見た時や、サイドバーに出た時にも入ります。Kick はチャンネル名で出ます。</li>
+                <li>アイコンの画像は、ニコ生と Kick から読み込みます。</li>
+                <li>点数は端末の中にだけ保存していて、どこにも送信していません。</li>
             </ul>
         </details>
 
@@ -54,9 +55,9 @@
                 <input type="search" id="filter" placeholder="名前・ID で絞り込み" aria-label="名前・ID で絞り込み">
             </label>
             <div class="segmented" id="service_filter" role="group" aria-label="サービス">
-                <button type="button" data-service="" class="is-active">すべて<span class="seg-count"></span></button>
-                <button type="button" data-service="nico">ニコ生<span class="seg-count"></span></button>
-                <button type="button" data-service="kick">Kick<span class="seg-count"></span></button>
+                <button type="button" data-service="" class="is-active" aria-pressed="true">すべて<span class="seg-count"></span></button>
+                <button type="button" data-service="nico" aria-pressed="false">ニコ生<span class="seg-count"></span></button>
+                <button type="button" data-service="kick" aria-pressed="false">Kick<span class="seg-count"></span></button>
             </div>
             <select id="sort" aria-label="並び">
                 <option value="points">点数の多い順</option>

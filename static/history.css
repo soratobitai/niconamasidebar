@@ -518,7 +518,8 @@ body {
     color: var(--accent);
 }
 
-.step:disabled {
+/* 押せない時（1点・上限）。⚠️ disabled にしない（押せなくなった瞬間にキーボードの選択がページの先頭へ外れる）。押しても何もしない（historyPage.js） */
+.step[aria-disabled="true"] {
     opacity: .3;
     cursor: default;
 }
@@ -536,13 +537,6 @@ body {
     text-align: center;
     font-variant-numeric: tabular-nums;
     outline: none;
-    -moz-appearance: textfield;
-}
-
-.points-input::-webkit-outer-spin-button,
-.points-input::-webkit-inner-spin-button {
-    -webkit-appearance: none;
-    margin: 0;
 }
 
 .reset {

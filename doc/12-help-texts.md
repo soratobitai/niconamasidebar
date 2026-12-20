@@ -82,7 +82,7 @@ Kick でフォロー中の配信をサイドバーに表示します。kick.com 
 <div class="opt-recommend-only" hidden>
 <span class="help-wrap"><span class="help-icon" aria-label="ヘルプ" tabindex="0">?</span><span class="help-tooltip" role="tooltip">よく見る順で使う視聴履歴を、配信者ごとに見たり、点数を直したり、消したりできます（別のタブで開きます）。
 
-どの配信者をどれだけ見たかは端末の中にだけ保存していて、どこにも送信していません。一覧を開くと、名前とアイコンを出すために配信者の ID だけをニコ生に問い合わせます。
+点数は端末の中にだけ保存していて、どこにも送信していません。一覧を開くと、名前とアイコンを出すために、履歴にある配信者の ID をニコ生に問い合わせ、アイコンの画像をニコ生と Kick から読み込みます。
 
 ---
 

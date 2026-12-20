@@ -42,47 +42,66 @@ export function lookupUrlOf(target) {
 
 const httpsOrEmpty = (v) => (typeof v === 'string' && /^https:\/\//.test(v) ? v : '')
 
+/** 1件の問い合わせの時間切れ（返らない応答で「取得しています…」のまま止まらないように）。 */
+export const OWNER_LOOKUP_TIMEOUT_MS = 10000
+
 /**
- * 応答から名前とアイコンを読む。**ID が一致しない時は読まない**（別人の名前を付けない）。
- * @returns {{name: string, icon: string}|null} 取れなければ null（配信が1件も無い・形が違う）
+ * 応答から名前とアイコンを読む。
+ * 🔴 **「配信が無い」と「形が思っていたのと違う」を分ける**（2026-12-20 のレビュー）。形の変化（項目名の変更・meta.status が 200 でない・
+ *    ID が一致しない・名前もアイコンも無い）を「配信が無い」にすると、全員に「取れなかった」の印が付き、30日問い合わせなくなる。
+ *    想定外の形を「0件」と読まない決まりは rankingSource.js と同じ。
+ * @returns {{kind: 'ok', name: string, icon: string} | {kind: 'none'} | {kind: 'shape'}}
  */
-export function parseOwnerFromBroadcastHistory(json, target) {
-    const list = json && json.data && Array.isArray(json.data.programsList) ? json.data.programsList : []
-    const p = list[0]
-    if (!p || !target) return null
+export function readOwnerFromBroadcastHistory(json, target) {
+    if (!target || !json || !json.meta || json.meta.status !== 200 || !json.data || !Array.isArray(json.data.programsList)) return { kind: 'shape' }
+    const p = json.data.programsList[0]
+    if (!p) return { kind: 'none' } // 配信が1件も無い
+    let name = ''
+    let icon = ''
     if (target.providerType === 'user') {
         const pp = p.programProvider || {}
         const id = pp.programProviderId && pp.programProviderId.value
-        if (String(id || '') !== target.providerId) return null
+        if (String(id || '') !== target.providerId) return { kind: 'shape' } // 別人の名前を付けない
         const icons = pp.icons || {}
-        const name = typeof pp.name === 'string' ? pp.name.trim() : ''
-        const icon = httpsOrEmpty(icons.uri150x150) || httpsOrEmpty(icons.uri50x50)
-        return name || icon ? { name, icon } : null
+        name = typeof pp.name === 'string' ? pp.name.trim() : ''
+        icon = httpsOrEmpty(icons.uri150x150) || httpsOrEmpty(icons.uri50x50)
+    } else {
+        const sg = p.socialGroup || {}
+        if (String(sg.socialGroupId || '') !== target.providerId) return { kind: 'shape' }
+        name = typeof sg.name === 'string' ? sg.name.trim() : ''
+        icon = httpsOrEmpty(sg.thumbnail)
     }
-    const sg = p.socialGroup || {}
-    if (String(sg.socialGroupId || '') !== target.providerId) return null
-    const name = typeof sg.name === 'string' ? sg.name.trim() : ''
-    const icon = httpsOrEmpty(sg.thumbnail)
-    return name || icon ? { name, icon } : null
+    return name || icon ? { kind: 'ok', name, icon } : { kind: 'shape' }
 }
 
 /**
  * 1人ぶん問い合わせる。
- * @returns {Promise<{ok: true, name: string, icon: string} | {ok: false, reason: 'unsupported'|'none'|'http'|'network'}>}
- *   none = 配信が1件も無い（次に問い合わせるのは間を空ける）／http・network = その時だけの失敗（次に開いた時にまた問い合わせる）
+ * @returns {Promise<{ok: true, name: string, icon: string} | {ok: false, reason: 'unsupported'|'none'|'shape'|'http'|'network'}>}
+ *   none = 配信が1件も無い（次に問い合わせるのは間を空ける）／shape・http・network = その時だけの失敗か、形の変化（印を付けない＝次に開いた時にまた問い合わせる）
  */
-export async function lookupOwner(key, fetchImpl = fetch) {
+export async function lookupOwner(key, fetchImpl = fetch, timeoutMs = OWNER_LOOKUP_TIMEOUT_MS) {
     const target = lookupTargetOf(key)
     if (!target) return { ok: false, reason: 'unsupported' }
-    let res
+    const ctl = typeof AbortController === 'function' ? new AbortController() : null
+    let timer = null
+    const timeout = new Promise((resolve) => {
+        timer = setTimeout(() => { if (ctl) ctl.abort(); resolve('timeout') }, timeoutMs)
+    })
     try {
-        res = await fetchImpl(lookupUrlOf(target), { credentials: 'omit', cache: 'no-store' })
+        const res = await Promise.race([
+            fetchImpl(lookupUrlOf(target), { credentials: 'omit', cache: 'no-store', signal: ctl ? ctl.signal : undefined }),
+            timeout,
+        ])
+        if (res === 'timeout') return { ok: false, reason: 'network' }
+        if (!res || !res.ok) return { ok: false, reason: 'http' }
+        let json = null
+        try { json = await res.json() } catch (_e) { return { ok: false, reason: 'shape' } }
+        const r = readOwnerFromBroadcastHistory(json, target)
+        if (r.kind === 'ok') return { ok: true, name: r.name, icon: r.icon }
+        return { ok: false, reason: r.kind }
     } catch (_e) {
         return { ok: false, reason: 'network' }
+    } finally {
+        clearTimeout(timer)
     }
-    if (!res || !res.ok) return { ok: false, reason: 'http' }
-    let json = null
-    try { json = await res.json() } catch (_e) { return { ok: false, reason: 'http' } }
-    const owner = parseOwnerFromBroadcastHistory(json, target)
-    return owner ? { ok: true, name: owner.name, icon: owner.icon } : { ok: false, reason: 'none' }
 }
