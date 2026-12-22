@@ -29,7 +29,7 @@ import { sortPrograms } from './utils/sorting.js'
 import { orderComparator, orderByBeginAtDesc } from './utils/programOrder.js'
 import { fetchKickPrograms, isKickSessionLost, kickPageImageProxy, kickProgramsForCycle } from './services/kickSource.js'
 import { nudgeFixedOverlays, clearAllNudges } from './services/fixedOverlayNudge.js'
-import { applyGridColumnFix, clearAllGridFixes } from './services/gridColumnFix.js'
+import { applyGridColumnFix, clearAllGridFixes, CARD_GRID_SELECTOR, sameElements } from './services/gridColumnFix.js'
 import { mapApiProgramToInfo, fillMissingDetails } from './services/followPageSource.js'
 import { applyLiveStatistics } from './services/liveStatistics.js'
 import { EndedProgramFilter } from './services/endedPrograms.js'
@@ -107,8 +107,8 @@ let lastGridKey = ''
 // 🔴 **幅だけを見張っていては足りない**（2026-08-08・利用者が実機で発見）。
 //    Kick は SPA なので、別のページから来るとカードの器が React に作り直されて**別物**になる。
 //    幅は変わらないので走らず、カードが小さいままだった（サイドバー幅を動かすと直る＝これが証拠）。
-//    器そのものが入れ替わったかも見る。`querySelector` は最初の1件で止まるので軽い。
-let lastGridEl = null
+//    器そのものが入れ替わったかも見る。一覧は1ページに複数あるので全部（実測: 1回 1〜1.5ms・500ms に1回）。
+let lastGridEls = [] // 今のページのカードの器（全部・項目DO）
 // 掴んでいる間の表示の幅。掴んでいない時は null（currentWidth は設定の幅を画面に収めて返す）。
 // 🔴 **掴んでいる間に設定の幅（options.sidebarWidth）を書き換えないこと**（2026-12-02 の4回目のレビュー）。
 //    以前は動かすたびに書き換えていて、クリックの手ぶれだけで狭い窓の表示幅が設定として残った。
@@ -488,7 +488,7 @@ function startReconciler() {
             setAnimatedThumbnailEnabled(options.animatedThumbnail === 'on')
             // 🔴 ページが作り替わった＝カードの器も別物。覚え書きを捨てて測り直させる。
             lastGridKey = ''
-            lastGridEl = null
+            lastGridEls = []
             return
         }
 
@@ -506,12 +506,12 @@ function startReconciler() {
         // カードの列数を、ウィンドウ幅ではなく実際に使える幅で決め直す（doc/09 項目BZ・BZ-2）。
         // ⚠️ 走らせるのは「変わった時」だけ。毎周期やると CSS 規則の走査が走り続ける。
         //    見張るのは3つ: 画面幅・使える幅・**今のページと器そのもの**（SPA 対策）。
-        let gridEl = null
-        try { gridEl = document.querySelector('[class*="grid-cols-"]') } catch (e) { /* 無ければ null */ }
+        let gridEls = []
+        try { gridEls = document.querySelectorAll(CARD_GRID_SELECTOR) } catch (e) { /* 無ければ空 */ }
         const gridKey = window.innerWidth + '|' + reservedWidth() + '|' + location.pathname
-        if (gridKey !== lastGridKey || gridEl !== lastGridEl) {
+        if (gridKey !== lastGridKey || !sameElements(gridEls, lastGridEls)) {
             lastGridKey = gridKey
-            lastGridEl = gridEl
+            lastGridEls = gridEls
             try { applyGridColumnFix(reservedWidth()) } catch (e) { /* 直せなくても本体は止めない */ }
         }
 
