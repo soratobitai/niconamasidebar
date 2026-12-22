@@ -23,6 +23,23 @@
 /** 当てた列数を記録する属性。**これが無い要素の grid-template-columns は触らない。** */
 export const GRID_ATTR = 'data-nns-grid'
 
+/**
+ * カードの一覧が作り直されたかの見張り用（kickPage.js の定期の突き合わせ）。列数を**数字**で書いた器だけに当たる。
+ * 🔴 `[class*="grid-cols-"]` にしないこと。最初に見つかるのが常にヘッダー（`grid-cols-[…]`）になり、
+ *    カードの一覧が入れ替わっても気付けない（2026-12-22・doc/09 項目DO）。
+ */
+export const CARD_GRID_SELECTOR = [1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => `[class*="grid-cols-${n}"]`).join(',')
+
+/**
+ * 見張っている器の顔ぶれが変わったか。🔴 **最初の1つだけを見ないこと**（2026-12-22 のレビュー）。
+ * チャンネルページには一覧が2つ（最近の配信・人気クリップ）あり、2つ目だけが後から入れ替わると、細い5列のまま残った。
+ */
+export function sameElements(a, b) {
+    if (a.length !== b.length) return false
+    for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false
+    return true
+}
+
 /** これより狭い器は相手にしない（カードの並びではない）。 */
 const MIN_CONTAINER_W = 300
 
@@ -40,6 +57,54 @@ const SHRINK_TOLERANCE = 0.9
 export function columnsOf(value) {
     const m = /^\s*repeat\(\s*(\d+)\s*,/.exec(String(value || ''))
     return m ? Number(m[1]) : null
+}
+
+/**
+ * 【カードの一覧か、部品を並べただけのグリッドか】（2026-12-22・doc/09 項目DO）
+ *
+ * 🔴 **列を減らしてよいのは、Kick 自身が画面幅で列数を変えている器だけ。** 以前は `grid-cols-` があれば何でも対象にし、
+ *    CSS から読めないと実測の推定で列を減らしていた。Kick の作り替え（2026-12）で、次の3つを崩した（本物の kick.com で確認）:
+ *      ヘッダー       `grid-cols-[minmax(max-content,1fr)_auto_minmax(max-content,1fr)]` … 3列→2列。右のボタン群が2段目に落ちた
+ *      表彰台         `grid-cols-3`     … 1〜3位の3列→2列
+ *      2つ並びの順位表 `md:grid-cols-2` … 2列→1列（縦積み）
+ *    どれも列数の指定が1通りしか無い。カードの一覧は `grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 …` と幅ごとに違う数を書く。
+ * ⚠️ 読むのは「違う数が2つ以上あるか」だけ。どの幅で何列になるかをクラス名から解釈しないこと（冒頭の注意のとおり）。
+ */
+export function hasResponsiveColumns(className) {
+    const counts = new Set()
+    for (const m of String(className || '').matchAll(/(?:^|[\s:])grid-cols-(\d+)(?=\s|$)/g)) counts.add(m[1])
+    return counts.size >= 2
+}
+
+/**
+ * 器の幅に合わせて自分で列数を変える器か（`repeat(auto-fill, …)` が**今効いている**か）。それなら直す必要が無い。
+ * Kick は 2026-12 にブラウズの一覧をこの形に変えた。こちらが「拡張が無ければもっと広かった」と推定して減らすと、
+ * 自分で減った後の列数からさらに減らして、カードが大きくなりすぎた（1084px に2列）。
+ *
+ * ⚠️ クラス名に `auto-fill` があるだけでは決めないこと。`next:lg:` のような条件付きで、効いていないことがある。
+ *    器をその場で半分の幅にして、列数が減るかを見る（同じ処理の中で戻すので画面には出ない）。
+ * ⚠️ こちらの指定を外した状態で呼ぶこと。
+ */
+export function adaptsByItself(el, win, observed) {
+    if (!/grid-cols-\[repeat\(auto-fi/.test(typeof el.className === 'string' ? el.className : '')) return false
+    const prev = [el.style.getPropertyValue('width'), el.style.getPropertyPriority('width')]
+    try {
+        el.style.setProperty('width', `${Math.floor(el.getBoundingClientRect().width / 2)}px`, 'important')
+        const n = (win.getComputedStyle(el).gridTemplateColumns || '').trim().split(/\s+/).filter(Boolean).length
+        return n < observed
+    } catch (e) {
+        return false
+    } finally {
+        if (prev[0]) el.style.setProperty('width', prev[0], prev[1])
+        else el.style.removeProperty('width')
+    }
+}
+
+/** 使用値（`140.281px 140.297px …`）の列の幅がそろっているか。px で読めない並びは「そろっている」扱い（従来どおり）。 */
+export function hasEqualTracks(value) {
+    const widths = String(value || '').trim().split(/\s+/).map((v) => (/^[\d.]+px$/.test(v) ? Number.parseFloat(v) : NaN))
+    if (widths.some((w) => !Number.isFinite(w))) return true
+    return Math.max(...widths) - Math.min(...widths) <= 1 // 端数の丸めぶんだけ許す
 }
 
 /** `(min-width: 1600px)` / `(min-width: 100rem)` から px を読む。無ければ 0（＝常に効く）。 */
@@ -239,6 +304,8 @@ export function applyGridColumnFix(reserved, {
     const seen = new Set()
     for (const el of nodes) {
         if (typeof el.closest === 'function' && el.closest('#' + sidebarRootId)) continue
+        const cls = typeof el.className === 'string' ? el.className : ''
+        if (!hasResponsiveColumns(cls)) continue // カードの一覧ではない（ヘッダー・表彰台など）。前に当てていれば最後の片付けで戻る
         let cs
         try { cs = win.getComputedStyle(el) } catch (e) { continue }
         if (cs.display !== 'grid' && cs.display !== 'inline-grid') continue
@@ -247,7 +314,6 @@ export function applyGridColumnFix(reserved, {
         if (rect.width < MIN_CONTAINER_W) continue
         seen.add(el)
 
-        const cls = typeof el.className === 'string' ? el.className : ''
         const cached = fixed.get(el)
 
         // 🔴 **答え合わせは「こちらが当てていない状態」でしかできない。**
@@ -273,12 +339,12 @@ export function applyGridColumnFix(reserved, {
         clearOne(el)
 
         // 外した直後の実測。ここが Kick 本来の列数。
-        let observed
-        try {
-            observed = (win.getComputedStyle(el).gridTemplateColumns || '')
-                .trim().split(/\s+/).filter(Boolean).length
-        } catch (e) { continue }
+        let tracks
+        try { tracks = win.getComputedStyle(el).gridTemplateColumns || '' } catch (e) { continue }
+        const observed = tracks.trim().split(/\s+/).filter(Boolean).length
         if (observed < 1) continue
+        if (!hasEqualTracks(tracks)) { fixed.delete(el); continue } // 幅の違う列＝カードの一覧ではない
+        if (adaptsByItself(el, win, observed)) { fixed.delete(el); continue } // Kick が器の幅で決めている
 
         const stats = {}
         const entries = collectColumnRules(el, doc, rootFontSize, stats)

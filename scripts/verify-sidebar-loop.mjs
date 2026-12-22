@@ -9277,7 +9277,7 @@ async function widthRewriteSelectorGroup() {
 async function gridColumnFixGroup() {
     console.log('=== CA カードの列数を「使える幅」で決め直す ===')
     const { columnsOf, minWidthOf, pickColumns, planGridColumns, planFromMeasurement, collectColumnRules,
-        applyGridColumnFix, clearAllGridFixes, gridFixCount, GRID_ATTR } =
+        applyGridColumnFix, clearAllGridFixes, gridFixCount, GRID_ATTR, hasResponsiveColumns, hasEqualTracks, CARD_GRID_SELECTOR, sameElements } =
         await import('../src/services/gridColumnFix.js')
     const { readFileSync } = await import('fs')
     const kpc = stripComments(readFileSync(new URL('../src/kickPage.js', import.meta.url), 'utf8'))
@@ -9496,6 +9496,76 @@ async function gridColumnFixGroup() {
         `702→${at702} / 120→${live.style.gridTemplateColumns || '(なし)'}`)
     clearAllGridFixes()
 
+    // --- ⑤-1b Kick のヘッダー（左・中央・右の3列グリッド）をカードの一覧と取り違えない（2026-12-22・項目DO） ---
+    //     class と列の幅は、本物の kick.com（画面幅1600・サイドバー360）で測った値。
+    {
+        const HEADER_CLASS = 'fixed inset-x-0 top-0 z-[402] grid h-(--navbar-height) grid-cols-[minmax(max-content,1fr)_auto_minmax(max-content,1fr)] items-center gap-x-3 px-6'
+        const HEADER_COLS = '496.208px 535.583px 496.208px'
+        // どれも本物の kick.com のクラス（要る所だけ）
+        const PODIUM = 'group/podium grid grid-cols-3 items-end overflow-hidden'
+        const TWO_BOARDS = '-mx-4 grid snap-x auto-cols-[92%] grid-flow-col gap-4 md:auto-cols-auto md:grid-flow-row md:grid-cols-2 md:gap-12'
+        const CARDS = 'grid h-full grid-cols-1 sm:grid-cols-2 gap-y-5 lg:grid-cols-3 group-data-[sidebar=false]/main:3xl:grid-cols-7'
+        check('DO 🔴 カードの一覧だけを見分ける（画面幅で列数を変えている器）',
+            hasResponsiveColumns(CARDS) && !hasResponsiveColumns(HEADER_CLASS) && !hasResponsiveColumns(PODIUM) && !hasResponsiveColumns(TWO_BOARDS)
+            && !hasResponsiveColumns('grid grid-cols-2 md:grid-cols-2'))
+        check('DO 列の幅がそろっているか（実機のカードの端数は許す・px でなければ従来どおり）',
+            hasEqualTracks('140.281px 140.281px 140.281px 140.297px') && !hasEqualTracks(HEADER_COLS) && hasEqualTracks('none'))
+        const headerRun = (className, cols) => {
+            clearAllGridFixes()
+            attrs.clear()
+            live.style.gridTemplateColumns = ''
+            const keep = { className: live.className, cols: live._cols, matches: live.matches }
+            live.className = className
+            live._cols = cols
+            live.matches = () => false // CSS から列数は読めない（＝実測の推定へ回る。ヘッダーが崩れた時の道）
+            run(384)
+            const got = live.style.gridTemplateColumns
+            Object.assign(live, { className: keep.className, _cols: keep.cols, matches: keep.matches })
+            live.style.gridTemplateColumns = ''
+            attrs.clear()
+            clearAllGridFixes()
+            return got
+        }
+        const EQ3 = '349px 349px 349px'
+        check('DO 🔴 Kick のヘッダーの列を書き換えない（幅がたまたまそろった時も）',
+            headerRun(HEADER_CLASS, HEADER_COLS) === '' && headerRun(HEADER_CLASS, EQ3) === '')
+        check('DO 🔴 表彰台（3列）と2つ並びの順位表を書き換えない', headerRun(PODIUM, EQ3) === '' && headerRun(TWO_BOARDS, '490px 490px') === '')
+        check('DO 幅の違う列は、クラスがカードの一覧に見えても書き換えない', headerRun(CARDS, HEADER_COLS) === '')
+        // 自分で列数を変える器（auto-fill）には触らない。効いていない時（条件付きのクラス）は従来どおり
+        {
+            const AUTO = CARDS + ' next:lg:grid-cols-[repeat(auto-fill,minmax(200px,1fr))]'
+            const auto = (active) => {
+                const st = {}
+                const at = new Map()
+                const node = {
+                    className: AUTO, matches: () => false, closest: () => null,
+                    style: {
+                        setProperty: (p, v) => { st[p] = v }, removeProperty: (p) => { delete st[p] },
+                        getPropertyValue: (p) => st[p] || '', getPropertyPriority: () => '',
+                    },
+                    getBoundingClientRect: () => ({ width: st.width ? Number.parseFloat(st.width) : 1084 }),
+                    setAttribute: (n, v) => at.set(n, v), removeAttribute: (n) => at.delete(n), hasAttribute: (n) => at.has(n),
+                }
+                clearAllGridFixes()
+                applyGridColumnFix(384, {
+                    doc: { styleSheets: [], documentElement: {}, querySelectorAll: () => [node] },
+                    win: { innerWidth: 1600, getComputedStyle: (n) => (n !== node ? { fontSize: '16px' } : {
+                        display: 'grid', columnGap: '16px',
+                        gridTemplateColumns: Array(active && st.width ? 2 : 4).fill('200px').join(' '),
+                    }) },
+                })
+                const got = { cols: st['grid-template-columns'] || '', width: st.width || '' }
+                clearAllGridFixes()
+                return got
+            }
+            const on = auto(true)
+            const off = auto(false)
+            check('DO 🔴 自分で列数を変える器（auto-fill）は減らさない・測るために変えた幅は戻す', on.cols === '' && on.width === '', JSON.stringify(on))
+            check('DO auto-fill のクラスがあっても効いていなければ従来どおり減らす', /^repeat\(/.test(off.cols) && off.width === '', JSON.stringify(off))
+        }
+        check('DO （空振り防止）同じ場面で、カードの一覧なら減らす', /^repeat\(2,/.test(headerRun(CARDS, EQ3)), headerRun(CARDS, EQ3))
+    }
+
     // --- ⑤-2 CSS が読めない時の逃げ道（実機で styleSheets を読めなかった。項目BZ-2） ---
     const est = (containerWidth, gap, reserved, observed) =>
         planFromMeasurement({ containerWidth, gap, reserved }, observed)
@@ -9555,9 +9625,12 @@ async function gridColumnFixGroup() {
     check('CA-3 🔴 ページが変わっても走る（pathname を見張っている）',
         /lastGridKey[\s\S]{0,200}location\.pathname/.test(kpc) || /location\.pathname[\s\S]{0,200}lastGridKey/.test(kpc))
     check('CA-3 🔴 器そのものが入れ替わっても走る（React の作り直し）',
-        /gridEl !== lastGridEl/.test(kpc) && /querySelector\(/.test(kpc))
-    check('CA-3 見張りは軽い方法で（querySelectorAll で全部数えない）',
-        !/lastGridEl[\s\S]{0,120}querySelectorAll/.test(kpc))
+        /!sameElements\(gridEls, lastGridEls\)/.test(kpc) && /lastGridEls = gridEls/.test(kpc))
+    check('DO 🔴 見張るのは列数を数字で書いた器（ヘッダーの grid-cols-[…] に当たると、カードの入れ替わりに気付けない）',
+        /gridEls = document\.querySelectorAll\(CARD_GRID_SELECTOR\)/.test(kpc) && CARD_GRID_SELECTOR.includes('[class*="grid-cols-4"]') && !CARD_GRID_SELECTOR.includes('"grid-cols-"') && !CARD_GRID_SELECTOR.includes('cols-['))
+    // 以前は「最初の1つだけ見る」にしていた（軽さのため）。2つ目の一覧の入れ替わりに気付けなかったので全部見る（重さは実測・項目DO）
+    check('DO 🔴 一覧が複数あっても、どれか1つの入れ替わりに気付く',
+        sameElements([1, 2], [1, 2]) && !sameElements([1, 2], [1, 3]) && !sameElements([1, 2], [1]) && sameElements([], []))
     check('CA 連携を切る時に戻している',
         /isActive = false[\s\S]{0,600}clearAllGridFixes\(\)/.test(kpc))
     check('CA 🔴 SPA で作り替えられたら測り直す（覚え書きを捨てる）',
